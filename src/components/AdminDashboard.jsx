@@ -50,6 +50,7 @@ import {
   ChevronDown,
   Eye,
   Menu,
+  LogOut,
 } from 'lucide-react';
 import {
   BRAND_CONFIG,
@@ -58,6 +59,7 @@ import {
 } from '../data/blackData';
 import OfficialCertificateViewer from './OfficialCertificateViewer';
 import PaymentReceiptModal, { buildReceiptCode } from './PaymentReceiptModal';
+import AdminLoginScreen from './AdminLoginScreen';
 import {
   KpiSparklineChart,
   RevenueProfitChart,
@@ -105,13 +107,23 @@ import {
   getPresenceStatusInfo,
   resolveStudentPresenceId,
   subscribeLivePresence,
+  isSupabaseConfigured,
 } from '../services/lmsContentService';
 import {
   saveFileToVault,
   loadFileUrlFromVault,
   deleteFileFromVault,
   getUploadedFileRemoteUrl,
+  getUploadedFileStoragePath,
 } from '../services/localFileVault';
+import {
+  refreshAuthProfile,
+  signOutSupabase,
+  subscribeSupabaseAuthChanges,
+  listAdminEmailsRemote,
+  addAdminEmailRemote,
+  removeAdminEmailRemote,
+} from '../services/supabaseAuthService';
 
 const SPARKLINE_MATRICULAS = [
   { label: 'Nov', valor: 14 },
@@ -212,7 +224,16 @@ const CONFETTI_PARTICLES = [
   { tx: '58px', ty: '-66px', rot: '50deg', color: '#60A5FA' },
 ];
 
-export default function AdminDashboard() {
+export default function AdminDashboard({ onNavigateProject }) {
+  // Autenticação Supabase Auth do Diretor / Professor (RLS estrito por perfil)
+  const supabaseAuthEnabled = isSupabaseConfigured();
+  const [adminAuthReady, setAdminAuthReady] = useState(!supabaseAuthEnabled);
+  const [adminAuthProfile, setAdminAuthProfile] = useState(null);
+  const [adminEmailsList, setAdminEmailsList] = useState([]);
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminName, setNewAdminName] = useState('');
+  const [adminTeamBusy, setAdminTeamBusy] = useState(false);
+
   // 7 ABAS REAIS 100% FUNCIONAIS — ZERO BOTÃO MORTO!
   // 'inicio' | 'alunos' | 'conteudo' | 'presenca' | 'financeiro' | 'comunicados' | 'certificados' | 'perfil-admin'
   const [activeTab, setActiveTab] = useState('inicio');
@@ -388,8 +409,50 @@ export default function AdminDashboard() {
     };
   }, [selectedFinanceStudentId]);
 
+  // Verifica sessão administrativa no Supabase Auth e carrega lista de e-mails autorizados
+  useEffect(() => {
+    if (!supabaseAuthEnabled) return () => {};
+    let active = true;
+    refreshAuthProfile().then((prof) => {
+      if (!active) return;
+      if (prof?.role === 'admin') {
+        setAdminAuthProfile(prof);
+        listAdminEmailsRemote().then((list) => {
+          if (active) setAdminEmailsList(list);
+        });
+      } else {
+        setAdminAuthProfile(null);
+      }
+      setAdminAuthReady(true);
+    });
+
+    const unsubAuth = subscribeSupabaseAuthChanges(({ event, profile }) => {
+      if (!active) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setAdminAuthProfile(null);
+        setAdminAuthReady(true);
+        return;
+      }
+      if (profile?.role === 'admin') {
+        setAdminAuthProfile(profile);
+        listAdminEmailsRemote().then((list) => {
+          if (active) setAdminEmailsList(list);
+        });
+      } else {
+        setAdminAuthProfile(null);
+      }
+      setAdminAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      unsubAuth();
+    };
+  }, [supabaseAuthEnabled]);
+
   // Heartbeat de Presença do Professor + Escuta em tempo real dos Alunos Online/Offline
   useEffect(() => {
+    if (supabaseAuthEnabled && adminAuthProfile?.role !== 'admin') return () => {};
     const unsub = subscribeLivePresence((nextMap) => {
       setLivePresenceMap(nextMap);
       setPresenceClock(Date.now());
@@ -776,6 +839,7 @@ export default function AdminDashboard() {
     try {
       await saveFileToVault(fileId, file);
       const remoteUrl = getUploadedFileRemoteUrl(fileId);
+      const storagePath = getUploadedFileStoragePath(fileId);
       const titleClean =
         newMaterial.titulo.trim() || file.name.replace(/\.[^/.]+$/, '');
       const next = modules200h.map((m, idx) => {
@@ -790,6 +854,7 @@ export default function AdminDashboard() {
               tipo: file.name.toLowerCase().endsWith('.pdf') ? 'APOSTILA PDF' : 'MATERIAL',
               tamanho: sizeLabel,
               arquivoUrl: remoteUrl || '',
+              storagePath: storagePath || '',
               arquivoFileId: fileId,
               arquivoNome: file.name,
               arquivoTipo: file.type || 'application/pdf',
@@ -808,7 +873,9 @@ export default function AdminDashboard() {
 
   const handleRemoveMaterial = (matId) => {
     const target = activeMod?.materiais?.find((mat) => mat.id === matId);
-    if (target?.arquivoFileId) deleteFileFromVault(target.arquivoFileId);
+    if (target?.arquivoFileId || target?.storagePath) {
+      deleteFileFromVault(target.arquivoFileId, { storagePath: target.storagePath });
+    }
     const next = modules200h.map((m, idx) => {
       if (idx !== selectedModIdx) return m;
       return { ...m, materiais: m.materiais.filter((mat) => mat.id !== matId) };
@@ -902,7 +969,9 @@ export default function AdminDashboard() {
 
   const handleDeleteJustification = (id) => {
     const target = justifications.find((j) => j.id === id);
-    if (target?.anexoFileId) deleteFileFromVault(target.anexoFileId);
+    if (target?.anexoFileId || target?.anexoStoragePath) {
+      deleteFileFromVault(target.anexoFileId, { storagePath: target.anexoStoragePath });
+    }
     const next = justifications.filter((j) => j.id !== id);
     setJustifications(next);
     saveAbsenceJustifications(next);
@@ -1096,22 +1165,22 @@ export default function AdminDashboard() {
 
   // Abertura confiável de PDFs e Imagens salvos no IndexedDB (funciona entre Admin <-> Aluno!)
   const closePreviewAttachment = () => {
-    if (previewAttachment?.isObjectUrl && previewAttachment?.url) {
+    if (previewAttachment?.isObjectUrl && previewAttachment?.url?.startsWith('blob:')) {
       URL.revokeObjectURL(previewAttachment.url);
     }
     setPreviewAttachment(null);
   };
 
-  const handleOpenAttachment = async ({ fileId, dataUrl, name, type }) => {
-    if (fileId) {
+  const handleOpenAttachment = async ({ fileId, storagePath, dataUrl, name, type }) => {
+    if (fileId || storagePath) {
       try {
-        const record = await loadFileUrlFromVault(fileId);
+        const record = await loadFileUrlFromVault(fileId, { storagePath, name, type });
         if (record?.url) {
           setPreviewAttachment({
             name: name || record.name || 'Arquivo',
             type: type || record.type || '',
             url: record.url,
-            isObjectUrl: true,
+            isObjectUrl: !record.isSignedUrl,
           });
           return;
         }
@@ -1142,16 +1211,18 @@ export default function AdminDashboard() {
 
     try {
       const existing = installments.find((p) => p.numero === parcelaNumero);
-      if (existing?.boletoFileId) {
-        await deleteFileFromVault(existing.boletoFileId);
+      if (existing?.boletoFileId || existing?.boletoStoragePath) {
+        await deleteFileFromVault(existing.boletoFileId, { storagePath: existing.boletoStoragePath });
       }
-      await saveFileToVault(fileId, file);
+      await saveFileToVault(fileId, file, { studentId: selectedFinanceStudentId });
+      const boletoStoragePath = getUploadedFileStoragePath(fileId);
 
       const next = installments.map((p) =>
         p.numero === parcelaNumero
           ? {
               ...p,
               boletoFileId: fileId,
+              boletoStoragePath: boletoStoragePath || '',
               boletoNome: file.name,
               boletoTamanho: sizeLabel,
               boletoTipo: inferredType,
@@ -1170,14 +1241,15 @@ export default function AdminDashboard() {
 
   const handleRemoveBoleto = async (parcelaNumero) => {
     const existing = installments.find((p) => p.numero === parcelaNumero);
-    if (existing?.boletoFileId) {
-      await deleteFileFromVault(existing.boletoFileId);
+    if (existing?.boletoFileId || existing?.boletoStoragePath) {
+      await deleteFileFromVault(existing.boletoFileId, { storagePath: existing.boletoStoragePath });
     }
     const next = installments.map((p) =>
       p.numero === parcelaNumero
         ? {
             ...p,
             boletoFileId: '',
+            boletoStoragePath: '',
             boletoNome: '',
             boletoTamanho: '',
             boletoTipo: '',
@@ -1702,6 +1774,31 @@ export default function AdminDashboard() {
   ];
 
   const totalPendingAlerts = pendingCertRequests.length + pendingJustifications.length;
+
+  if (supabaseAuthEnabled && !adminAuthReady) {
+    return (
+      <div className="min-h-screen bg-[#050505] flex items-center justify-center">
+        <div className="flex items-center gap-3 text-sm font-mono text-white/80">
+          <span className="w-3 h-3 rounded-full bg-[#ED101C] animate-ping" />
+          <span>Validando credencial administrativa no Supabase...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (supabaseAuthEnabled && !adminAuthProfile) {
+    return (
+      <AdminLoginScreen
+        onLoginSuccess={async () => {
+          const prof = await refreshAuthProfile();
+          if (prof?.role === 'admin') {
+            setAdminAuthProfile(prof);
+          }
+        }}
+        onBackToLanding={() => onNavigateProject?.('landing')}
+      />
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#07080C] bg-[radial-gradient(ellipse_65%_45%_at_55%_0%,rgba(237,16,28,0.08)_0%,rgba(7,8,12,0)_68%)] text-white flex flex-col lg:flex-row font-sans selection:bg-[#ED101C] selection:text-white pb-24 lg:pb-16">
@@ -3768,12 +3865,13 @@ export default function AdminDashboard() {
                                 </div>
                               </div>
                               <div className="flex items-center gap-2">
-                                {mat.arquivoFileId && (
+                                {(mat.arquivoFileId || mat.storagePath) && (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       handleOpenAttachment({
                                         fileId: mat.arquivoFileId,
+                                        storagePath: mat.storagePath,
                                         name: mat.arquivoNome || mat.titulo,
                                         type: mat.arquivoTipo,
                                       })
@@ -5126,12 +5224,13 @@ export default function AdminDashboard() {
                               </div>
 
                               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                {(j.anexoFileId || j.anexoDataUrl) && (
+                                {(j.anexoFileId || j.anexoStoragePath || j.anexoDataUrl) && (
                                   <button
                                     type="button"
                                     onClick={() =>
                                       handleOpenAttachment({
                                         fileId: j.anexoFileId,
+                                        storagePath: j.anexoStoragePath,
                                         dataUrl: j.anexoDataUrl,
                                         name: j.anexo || 'Atestado',
                                         type: j.anexoTipo,
@@ -5881,12 +5980,13 @@ export default function AdminDashboard() {
                                 </>
                               )}
 
-                              {(p.boletoFileId || p.boletoDataUrl || p.boletoNome) && (
+                              {(p.boletoFileId || p.boletoStoragePath || p.boletoDataUrl || p.boletoNome) && (
                                 <button
                                   type="button"
                                   onClick={() =>
                                     handleOpenAttachment({
                                       fileId: p.boletoFileId,
+                                      storagePath: p.boletoStoragePath,
                                       dataUrl: p.boletoDataUrl,
                                       name: p.boletoNome || `Boleto_Parcela_${p.numero}.pdf`,
                                       type: p.boletoTipo,
@@ -7165,6 +7265,19 @@ export default function AdminDashboard() {
                         <ArrowLeft className="w-3.5 h-3.5" />
                         <span>Voltar</span>
                       </button>
+                      {supabaseAuthEnabled && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await signOutSupabase();
+                            setAdminAuthProfile(null);
+                          }}
+                          className="px-3.5 py-2.5 rounded-xl bg-[#2A0B10] hover:bg-[#ED101C] border border-[#ED101C]/45 text-xs font-bold text-white inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <LogOut className="w-3.5 h-3.5" />
+                          <span>Sair</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -7250,6 +7363,108 @@ export default function AdminDashboard() {
                   </div>
                 </div>
               </form>
+
+              {supabaseAuthEnabled && (
+                <div className="admin-glass-card rounded-3xl p-6 sm:p-8 space-y-5 shadow-2xl border border-white/10">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase text-emerald-300">
+                        <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                        <span>Segurança Supabase Auth • RLS Ativo</span>
+                      </span>
+                      <h3 className="font-display font-extrabold text-lg text-white mt-1">
+                        Administradores Autorizados (Diretor / Professor)
+                      </h3>
+                      <p className="text-xs text-white/60 mt-0.5">
+                        Adicione o e-mail do professor abaixo quando quiser transferir ou compartilhar o acesso administrativo.
+                      </p>
+                    </div>
+                    {adminAuthProfile?.email && (
+                      <span className="px-3 py-1.5 rounded-xl bg-white/[0.05] border border-white/15 text-[11px] font-mono text-white/85 shrink-0">
+                        Logado como: {adminAuthProfile.email}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <input
+                      type="email"
+                      value={newAdminEmail}
+                      onChange={(e) => setNewAdminEmail(e.target.value)}
+                      placeholder="E-mail do professor (ex: prof@gmail.com)"
+                      className="sm:col-span-2 bg-[#090B10] border border-white/15 focus:border-[#ED101C] rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none"
+                    />
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newAdminName}
+                        onChange={(e) => setNewAdminName(e.target.value)}
+                        placeholder="Nome (ex: Prof. Cleverson)"
+                        className="flex-1 min-w-0 bg-[#090B10] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={adminTeamBusy}
+                        onClick={async () => {
+                          if (!newAdminEmail.trim()) return;
+                          setAdminTeamBusy(true);
+                          const res = await addAdminEmailRemote({
+                            email: newAdminEmail,
+                            nome: newAdminName || 'Professor BLACK',
+                          });
+                          setAdminTeamBusy(false);
+                          if (!res.ok) {
+                            showToast(res.error || 'Erro ao adicionar administrador.', 'info');
+                            return;
+                          }
+                          setNewAdminEmail('');
+                          setNewAdminName('');
+                          setAdminEmailsList(await listAdminEmailsRemote());
+                          showToast('E-mail autorizado como Admin! Ele já pode criar a senha em "Primeiro Acesso" no Admin ✓');
+                        }}
+                        className="px-4 py-2.5 rounded-xl bg-[#ED101C] hover:bg-[#C80B15] text-white text-xs font-extrabold shrink-0 disabled:opacity-60"
+                      >
+                        Liberar
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    {adminEmailsList.map((adm) => (
+                      <div
+                        key={adm.email}
+                        className="flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-[#0A0C12] border border-white/10"
+                      >
+                        <div className="min-w-0">
+                          <strong className="text-sm text-white block truncate">{adm.nome || 'Administrador'}</strong>
+                          <span className="text-xs font-mono text-white/65 block truncate">{adm.email}</span>
+                        </div>
+                        {adminEmailsList.length > 1 && (
+                          <button
+                            type="button"
+                            disabled={adminTeamBusy}
+                            onClick={async () => {
+                              setAdminTeamBusy(true);
+                              const res = await removeAdminEmailRemote(adm.email);
+                              setAdminTeamBusy(false);
+                              if (!res.ok) {
+                                showToast(res.error || 'Erro ao remover e-mail.', 'info');
+                                return;
+                              }
+                              setAdminEmailsList(await listAdminEmailsRemote());
+                              showToast(`Acesso administrativo de ${adm.email} removido.`, 'info');
+                            }}
+                            className="p-2 rounded-xl bg-white/[0.05] hover:bg-[#ED101C] text-white/75 hover:text-white transition-colors shrink-0"
+                            title="Remover acesso administrativo"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </main>

@@ -111,11 +111,17 @@ import {
   touchLivePresence,
   getPresenceStatusInfo,
   subscribeLivePresence,
+  isSupabaseConfigured,
 } from '../services/lmsContentService';
+import {
+  refreshAuthProfile,
+  subscribeSupabaseAuthChanges,
+} from '../services/supabaseAuthService';
 import {
   saveFileToVault,
   loadFileUrlFromVault,
   deleteFileFromVault,
+  getUploadedFileStoragePath,
 } from '../services/localFileVault';
 import OfficialCertificateViewer from './OfficialCertificateViewer';
 import StudentLoginScreen from './StudentLoginScreen';
@@ -232,6 +238,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
   const [justifyFileName, setJustifyFileName] = useState('');
   const [justifyFileSize, setJustifyFileSize] = useState('');
   const [justifyFileType, setJustifyFileType] = useState('');
+  const [justifyFileStoragePath, setJustifyFileStoragePath] = useState('');
   const [justifyFileDataUrl, setJustifyFileDataUrl] = useState('');
   const [previewAttachment, setPreviewAttachment] = useState(null);
 
@@ -763,6 +770,32 @@ export default function StudentPortalLMS({ onBackToLanding }) {
       window.removeEventListener('orientationchange', updateOrientation);
     };
   }, []);
+
+  // Garante que sessão Supabase do aluno tenha JWT válido (e suporta link de recuperação de senha)
+  useEffect(() => {
+    if (!isSupabaseConfigured()) return undefined;
+    let active = true;
+    if (session?.provider === 'supabase') {
+      refreshAuthProfile().then((prof) => {
+        if (!active) return;
+        if (!prof?.authenticated || !prof?.enrolled) {
+          logoutStudent();
+          setSession(null);
+        }
+      });
+    }
+    const unsub = subscribeSupabaseAuthChanges(({ event }) => {
+      if (!active) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        logoutStudent();
+        setSession(null);
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [session?.provider]);
 
   // Fecha popover de configurações ao clicar fora
   useEffect(() => {
@@ -1315,22 +1348,22 @@ export default function StudentPortalLMS({ onBackToLanding }) {
   };
 
   const closePreviewAttachment = () => {
-    if (previewAttachment?.isObjectUrl && previewAttachment?.url) {
+    if (previewAttachment?.isObjectUrl && previewAttachment?.url?.startsWith('blob:')) {
       URL.revokeObjectURL(previewAttachment.url);
     }
     setPreviewAttachment(null);
   };
 
-  const handleOpenAttachment = async ({ fileId, dataUrl, name, type }) => {
-    if (fileId) {
+  const handleOpenAttachment = async ({ fileId, storagePath, dataUrl, name, type }) => {
+    if (fileId || storagePath) {
       try {
-        const record = await loadFileUrlFromVault(fileId);
+        const record = await loadFileUrlFromVault(fileId, { storagePath, name, type });
         if (record?.url) {
           setPreviewAttachment({
             name: name || record.name || 'Arquivo',
             type: type || record.type || '',
             url: record.url,
-            isObjectUrl: true,
+            isObjectUrl: !record.isSignedUrl,
           });
           return;
         }
@@ -1365,10 +1398,12 @@ export default function StudentPortalLMS({ onBackToLanding }) {
 
     try {
       if (justifyFileId) {
-        await deleteFileFromVault(justifyFileId);
+        await deleteFileFromVault(justifyFileId, { storagePath: justifyFileStoragePath });
       }
-      await saveFileToVault(fileId, file);
+      await saveFileToVault(fileId, file, { studentId: session?.id });
+      const uploadedPath = getUploadedFileStoragePath(fileId);
       setJustifyFileId(fileId);
+      setJustifyFileStoragePath(uploadedPath);
       setJustifyFileName(file.name);
       setJustifyFileSize(sizeLabel);
       setJustifyFileType(inferredType);
@@ -1396,12 +1431,14 @@ export default function StudentPortalLMS({ onBackToLanding }) {
 
     const entry = {
       id: `just-${Date.now()}`,
+      alunoId: session.id,
       alunoNome: session.nome,
       alunoCpf: session.cpf,
       data: formattedDate,
       motivo: justifyReason,
       detalhes: cleanDetails || 'Registrado pelo Portal do Aluno.',
       anexoFileId: justifyFileId || '',
+      anexoStoragePath: justifyFileStoragePath || '',
       anexo: justifyFileName || '',
       anexoTamanho: justifyFileSize || '',
       anexoTipo: justifyFileType || '',
@@ -1431,6 +1468,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
 
     setJustifyDetails('');
     setJustifyFileId('');
+    setJustifyFileStoragePath('');
     setJustifyFileName('');
     setJustifyFileSize('');
     setJustifyFileType('');
@@ -1445,8 +1483,8 @@ export default function StudentPortalLMS({ onBackToLanding }) {
 
   const handleRemoveJustification = async (id, dataLabel) => {
     const target = justifications.find((item) => item.id === id);
-    if (target?.anexoFileId) {
-      await deleteFileFromVault(target.anexoFileId);
+    if (target?.anexoFileId || target?.anexoStoragePath) {
+      await deleteFileFromVault(target.anexoFileId, { storagePath: target.anexoStoragePath });
     }
     setJustifications((prev) => prev.filter((item) => item.id !== id));
     setConfirmDeleteJustId(null);
@@ -1613,7 +1651,28 @@ export default function StudentPortalLMS({ onBackToLanding }) {
     }, 300);
   };
 
-  const handleMaterialAccess = (mat) => {
+  const handleMaterialAccess = async (mat) => {
+    if (mat.arquivoFileId || mat.storagePath) {
+      try {
+        const record = await loadFileUrlFromVault(mat.arquivoFileId, {
+          storagePath: mat.storagePath,
+          name: mat.arquivoNome || mat.titulo,
+          type: mat.arquivoTipo || 'application/pdf',
+        });
+        if (record?.url) {
+          setPreviewAttachment({
+            name: mat.arquivoNome || mat.titulo || 'Apostila',
+            type: mat.arquivoTipo || record.type || 'application/pdf',
+            url: record.url,
+            isObjectUrl: !record.isSignedUrl,
+          });
+          showToast(`Abrindo material: ${mat.titulo}`, 'success');
+          return;
+        }
+      } catch {
+        // continua para link direto se houver
+      }
+    }
     if (mat.arquivoUrl) {
       const trimmedUrl = String(mat.arquivoUrl).trim();
       if (!/^https?:\/\//i.test(trimmedUrl)) {
@@ -4331,12 +4390,13 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                                   </span>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                  {(item.anexoFileId || item.anexoDataUrl) && (
+                                  {(item.anexoFileId || item.anexoStoragePath || item.anexoDataUrl) && (
                                     <button
                                       type="button"
                                       onClick={() =>
                                         handleOpenAttachment({
                                           fileId: item.anexoFileId,
+                                          storagePath: item.anexoStoragePath,
                                           dataUrl: item.anexoDataUrl,
                                           name: item.anexo,
                                           type: item.anexoTipo,
@@ -4830,6 +4890,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                               onClick={() =>
                                 handleOpenAttachment({
                                   fileId: p.boletoFileId,
+                                  storagePath: p.boletoStoragePath,
                                   dataUrl: p.boletoDataUrl,
                                   name: p.boletoNome || `Boleto_Parcela_${p.numero}.pdf`,
                                   type: p.boletoTipo,
@@ -5779,7 +5840,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
 
               {/* Card Trocar Senha de Login */}
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
                   setPwdFeedback(null);
                   const cleanedNew = newPwd.trim();
@@ -5799,7 +5860,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                     });
                     return;
                   }
-                  const res = changeStudentPassword({
+                  const res = await changeStudentPassword({
                     studentId: session.id,
                     currentPassword: currentPwd,
                     newPassword: cleanedNew,

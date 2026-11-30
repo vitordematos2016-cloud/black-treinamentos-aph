@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Lock,
   Mail,
@@ -10,20 +10,25 @@ import {
   Phone,
   Sparkles,
   UserCheck,
+  CheckCircle2,
 } from 'lucide-react';
 import { BRAND_CONFIG, getWhatsAppUrl } from '../data/blackData';
 import {
   authenticateStudent,
+  registerStudentFirstAccess,
   loginAsDemoStudent,
-  saveStudentSession,
-  saveCustomStudentPassword,
-  updateStudentProfileContact,
   validateStrongPassword,
   formatCpfInput,
+  isSupabaseConfigured,
 } from '../services/lmsContentService';
+import {
+  requestSupabasePasswordReset,
+  updateSupabasePassword,
+  subscribeSupabaseAuthChanges,
+} from '../services/supabaseAuthService';
 
 export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) {
-  const [authMode, setAuthMode] = useState('login'); // 'login' | 'primeiro_acesso'
+  const [authMode, setAuthMode] = useState('login'); // 'login' | 'primeiro_acesso' | 'recovery'
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -32,10 +37,74 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
+
+  useEffect(() => {
+    return subscribeSupabaseAuthChanges(({ event }) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setAuthMode('recovery');
+        setErrorMsg('');
+        setInfoMsg('Link validado! Crie abaixo sua nova senha de acesso.');
+      }
+    });
+  }, []);
+
+  const handleResetPasswordClick = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setInfoMsg('');
+    if (!isSupabaseConfigured()) {
+      window.open(
+        getWhatsAppUrl(
+          'Olá! Sou aluno da Turma de Socorrista APH (200h) e preciso recuperar/redefinir minha senha de acesso ao Portal do Aluno.'
+        ),
+        '_blank',
+        'noopener,noreferrer'
+      );
+      return;
+    }
+    if (!identifier.trim()) {
+      setErrorMsg('Digite seu CPF ou e-mail acima para receber o link de redefinição.');
+      return;
+    }
+    setLoading(true);
+    const res = await requestSupabasePasswordReset({ email: identifier, view: 'aluno' });
+    setLoading(false);
+    if (!res.ok) {
+      setErrorMsg(res.error);
+      return;
+    }
+    setInfoMsg(`Enviamos um link de redefinição para ${res.email}. Verifique sua caixa de entrada.`);
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMsg('');
+    setInfoMsg('');
+
+    if (authMode === 'recovery') {
+      const pwdCheck = validateStrongPassword(password);
+      if (!pwdCheck.valid) {
+        setErrorMsg(pwdCheck.error);
+        return;
+      }
+      if (password !== confirmPassword) {
+        setErrorMsg('As senhas digitadas não conferem. Verifique e tente novamente.');
+        return;
+      }
+      setLoading(true);
+      const res = await updateSupabasePassword(password);
+      setLoading(false);
+      if (!res.ok) {
+        setErrorMsg(res.error);
+        return;
+      }
+      setAuthMode('login');
+      setPassword('');
+      setConfirmPassword('');
+      setInfoMsg('Nova senha salva! Entre abaixo com seu CPF ou e-mail.');
+      return;
+    }
 
     if (authMode === 'primeiro_acesso') {
       if (!fullName.trim() || !identifier.trim()) {
@@ -52,10 +121,10 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
         return;
       }
       setLoading(true);
-      const res = await authenticateStudent({
+      const res = await registerStudentFirstAccess({
         identifier,
         password,
-        skipPasswordCheck: true,
+        fullName: fullName.trim(),
         rememberMe: true,
       });
       setLoading(false);
@@ -63,19 +132,12 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
         setErrorMsg(res.error);
         return;
       }
-      saveCustomStudentPassword(res.session.id, password);
-      updateStudentProfileContact({
-        studentId: res.session.id,
-        nome: fullName.trim().toUpperCase(),
-        ...(identifier.includes('@') ? { email: identifier.trim() } : {}),
-      });
-      const updatedSession = {
-        ...res.session,
-        nome: fullName.trim().toUpperCase(),
-        ...(identifier.includes('@') ? { email: identifier.trim() } : {}),
-      };
-      saveStudentSession(updatedSession, true);
-      onLoginSuccess(updatedSession);
+      if (res.needsEmailConfirmation) {
+        setInfoMsg(res.message);
+        setAuthMode('login');
+        return;
+      }
+      onLoginSuccess(res.session);
       return;
     }
 
@@ -161,38 +223,42 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
             </div>
 
             {/* Alternância Clara: Entrar | Primeiro Acesso */}
-            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#13151E] border border-white/10">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('login');
-                  setErrorMsg('');
-                }}
-                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
-                  authMode === 'login'
-                    ? 'bg-[#ED101C] text-white shadow-red-glow-sm'
-                    : 'text-white/65 hover:text-white'
-                }`}
-              >
-                Já tenho acesso
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthMode('primeiro_acesso');
-                  setErrorMsg('');
-                }}
-                className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
-                  authMode === 'primeiro_acesso'
-                    ? 'bg-[#ED101C] text-white shadow-red-glow-sm'
-                    : 'text-white/65 hover:text-white'
-                }`}
-              >
-                Primeiro Acesso
-              </button>
-            </div>
+            {authMode !== 'recovery' && (
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[#13151E] border border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('login');
+                    setErrorMsg('');
+                    setInfoMsg('');
+                  }}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
+                    authMode === 'login'
+                      ? 'bg-[#ED101C] text-white shadow-red-glow-sm'
+                      : 'text-white/65 hover:text-white'
+                  }`}
+                >
+                  Já tenho acesso
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('primeiro_acesso');
+                    setErrorMsg('');
+                    setInfoMsg('');
+                  }}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold transition-all ${
+                    authMode === 'primeiro_acesso'
+                      ? 'bg-[#ED101C] text-white shadow-red-glow-sm'
+                      : 'text-white/65 hover:text-white'
+                  }`}
+                >
+                  Primeiro Acesso
+                </button>
+              </div>
+            )}
 
-            {/* Formulário de Login / Primeiro Acesso */}
+            {/* Formulário de Login / Primeiro Acesso / Redefinição */}
             <form onSubmit={handleSubmit} className="space-y-3.5">
               {authMode === 'primeiro_acesso' && (
                 <div>
@@ -216,28 +282,30 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
                 </div>
               )}
 
-              <div>
-                <label
-                  htmlFor="login-identifier"
-                  className="block text-xs font-bold uppercase tracking-wider text-white/75 mb-1.5"
-                >
-                  CPF ou E-mail de Matrícula
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-[#ED101C] absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    id="login-identifier"
-                    type="text"
-                    value={identifier}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setIdentifier(/^[\d.\-]+$/.test(val) ? formatCpfInput(val) : val);
-                    }}
-                    placeholder="000.000.000-00 ou seu@email.com"
-                    className="w-full bg-[#06070A] border border-white/15 focus:border-[#ED101C] rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder:text-white/35 focus:outline-none transition-colors"
-                  />
+              {authMode !== 'recovery' && (
+                <div>
+                  <label
+                    htmlFor="login-identifier"
+                    className="block text-xs font-bold uppercase tracking-wider text-white/75 mb-1.5"
+                  >
+                    CPF ou E-mail de Matrícula
+                  </label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-[#ED101C] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      id="login-identifier"
+                      type="text"
+                      value={identifier}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setIdentifier(/^[\d.\-]+$/.test(val) ? formatCpfInput(val) : val);
+                      }}
+                      placeholder="000.000.000-00 ou seu@email.com"
+                      className="w-full bg-[#06070A] border border-white/15 focus:border-[#ED101C] rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder:text-white/35 focus:outline-none transition-colors"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
 
               <div>
                 <div className="flex items-center justify-between mb-1.5">
@@ -245,19 +313,20 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
                     htmlFor="login-password"
                     className="block text-xs font-bold uppercase tracking-wider text-white/75"
                   >
-                    {authMode === 'primeiro_acesso' ? 'Crie sua Senha' : 'Senha de Acesso'}
+                    {authMode === 'recovery'
+                      ? 'Nova Senha'
+                      : authMode === 'primeiro_acesso'
+                      ? 'Crie sua Senha'
+                      : 'Senha de Acesso'}
                   </label>
                   {authMode === 'login' && (
-                    <a
-                      href={getWhatsAppUrl(
-                        'Olá! Sou aluno da Turma de Socorrista APH (200h) e preciso recuperar/redefinir minha senha de acesso ao Portal do Aluno.'
-                      )}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                    <button
+                      type="button"
+                      onClick={handleResetPasswordClick}
                       className="text-[11px] text-[#FF6B74] hover:text-white hover:underline font-semibold"
                     >
                       Esqueci minha senha
-                    </a>
+                    </button>
                   )}
                 </div>
                 <div className="relative">
@@ -269,7 +338,7 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={
-                      authMode === 'primeiro_acesso'
+                      authMode === 'primeiro_acesso' || authMode === 'recovery'
                         ? 'Ex: Black@2027'
                         : 'Digite sua senha'
                     }
@@ -286,7 +355,7 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
                 </div>
                 {(() => {
                   const { checks } = validateStrongPassword(password);
-                  if (authMode !== 'primeiro_acesso' && !password) return null;
+                  if (authMode === 'login' && !password) return null;
                   return (
                     <div className="flex flex-wrap gap-1.5 mt-2">
                       {[
@@ -311,7 +380,7 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
                 })()}
               </div>
 
-              {authMode === 'primeiro_acesso' && (
+              {(authMode === 'primeiro_acesso' || authMode === 'recovery') && (
                 <div>
                   <label
                     htmlFor="login-confirm-password"
@@ -352,6 +421,13 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
                 </div>
               )}
 
+              {infoMsg && (
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/40 text-emerald-200 text-xs font-semibold flex items-start gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <span>{infoMsg}</span>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={loading}
@@ -360,6 +436,8 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
                 <span>
                   {loading
                     ? 'Validando acesso...'
+                    : authMode === 'recovery'
+                    ? 'Salvar Nova Senha'
                     : authMode === 'primeiro_acesso'
                     ? 'Ativar Matrícula e Entrar'
                     : 'Entrar no Portal do Aluno'}

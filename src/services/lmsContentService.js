@@ -17,6 +17,12 @@ import {
 } from '../data/courseContent200h';
 import { isSupabaseReady } from './supabaseClient';
 import { queueSupabaseKeyPush, startSupabaseCloudSync } from './supabaseSyncService';
+import {
+  signInStudentWithSupabase,
+  signUpStudentWithSupabase,
+  updateSupabasePassword,
+  signOutSupabase,
+} from './supabaseAuthService';
 
 const STORAGE_KEYS = {
   SESSION: 'black_aph_student_session_v1',
@@ -803,15 +809,26 @@ export function saveCustomStudentPassword(studentId = 'demo-student-001', newPas
   return true;
 }
 
-export function changeStudentPassword({
+export async function changeStudentPassword({
   studentId = 'demo-student-001',
   currentPassword = '',
   newPassword = '',
 }) {
-  const saved = getCustomStudentPassword(studentId);
   const next = String(newPassword || '').trim();
   const curr = String(currentPassword || '').trim();
+  const strength = validateStrongPassword(next);
+  if (!strength.valid) {
+    return { ok: false, error: strength.error };
+  }
 
+  const activeSession = loadStudentSession();
+  if (isSupabaseConfigured() && activeSession?.provider === 'supabase') {
+    const res = await updateSupabasePassword(next);
+    if (!res.ok) return res;
+    return { ok: true };
+  }
+
+  const saved = getCustomStudentPassword(studentId);
   if (saved) {
     if (!curr) {
       return { ok: false, error: 'Informe sua senha atual para confirmar a alteração.' };
@@ -820,16 +837,75 @@ export function changeStudentPassword({
       return { ok: false, error: 'A senha atual informada está incorreta.' };
     }
   }
-  const strength = validateStrongPassword(next);
-  if (!strength.valid) {
-    return { ok: false, error: strength.error };
-  }
   if (saved && next === saved) {
     return { ok: false, error: 'A nova senha precisa ser diferente da senha atual.' };
   }
 
   saveCustomStudentPassword(studentId, next);
   return { ok: true };
+}
+
+export async function registerStudentFirstAccess({
+  identifier,
+  password,
+  fullName = '',
+  rememberMe = true,
+}) {
+  const cleaned = (identifier || '').trim();
+  const cleanedPassword = (password || '').trim();
+  if (!cleaned || !cleanedPassword) {
+    return { ok: false, error: 'Informe seu CPF ou e-mail de matrícula e a senha desejada.' };
+  }
+  const strength = validateStrongPassword(cleanedPassword);
+  if (!strength.valid) {
+    return { ok: false, error: strength.error };
+  }
+
+  if (isSupabaseConfigured()) {
+    const res = await signUpStudentWithSupabase({
+      identifier: cleaned,
+      password: cleanedPassword,
+      nome: fullName,
+    });
+    if (!res.ok) return res;
+    if (res.needsEmailConfirmation) return res;
+
+    const st = res.studentRow || {};
+    const session = {
+      id: res.profile?.aluno_id || st.id,
+      nome: (fullName || st.nome || res.profile?.nome || 'ALUNO APH').toUpperCase(),
+      cpf: st.cpf || (cleaned.includes('@') ? '' : cleaned),
+      email: st.email || res.profile?.email || '',
+      telefone: st.telefone || '',
+      turma: st.turma || CURSO_OFICIAL_200H.turma,
+      provider: 'supabase',
+      rememberMe: Boolean(rememberMe),
+      loggedAt: new Date().toISOString(),
+    };
+    saveStudentSession(session, rememberMe);
+    return { ok: true, session };
+  }
+
+  const res = await authenticateStudent({
+    identifier: cleaned,
+    password: cleanedPassword,
+    skipPasswordCheck: true,
+    rememberMe,
+  });
+  if (!res.ok) return res;
+  saveCustomStudentPassword(res.session.id, cleanedPassword);
+  const updatedSession = {
+    ...res.session,
+    nome: (fullName || res.session.nome).toUpperCase(),
+    ...(cleaned.includes('@') ? { email: cleaned } : {}),
+  };
+  updateStudentProfileContact({
+    studentId: updatedSession.id,
+    nome: updatedSession.nome,
+    email: updatedSession.email,
+  });
+  saveStudentSession(updatedSession, rememberMe);
+  return { ok: true, session: updatedSession };
 }
 
 export async function authenticateStudent({
@@ -854,6 +930,28 @@ export async function authenticateStudent({
     };
   }
 
+  if (isSupabaseConfigured() && !skipPasswordCheck) {
+    const res = await signInStudentWithSupabase({
+      identifier: cleaned,
+      password: cleanedPassword,
+    });
+    if (!res.ok) return res;
+    const st = res.studentRow || {};
+    const session = {
+      id: res.profile?.aluno_id || st.id,
+      nome: st.nome || res.profile?.nome || 'ALUNO APH',
+      cpf: st.cpf || (!cleaned.includes('@') ? cleaned : ''),
+      email: st.email || res.profile?.email || '',
+      telefone: st.telefone || '',
+      turma: st.turma || CURSO_OFICIAL_200H.turma,
+      provider: 'supabase',
+      rememberMe: Boolean(rememberMe),
+      loggedAt: new Date().toISOString(),
+    };
+    saveStudentSession(session, rememberMe);
+    return { ok: true, session };
+  }
+
   const isCpf = /\d{3}/.test(cleaned) && !cleaned.includes('@');
   const students = loadAdminStudents();
   const demoStudent = students.find((s) => s.id === 'demo-student-001');
@@ -874,7 +972,7 @@ export async function authenticateStudent({
     email: demoStudent?.email || (cleaned.includes('@') ? cleaned : 'vitor.matos@aluno.blackaph.com.br'),
     telefone: demoStudent?.telefone || '(45) 99837-8795',
     turma: CURSO_OFICIAL_200H.turma,
-    provider: isSupabaseConfigured() ? 'supabase' : 'demo',
+    provider: 'demo',
     rememberMe: Boolean(rememberMe),
     loggedAt: new Date().toISOString(),
   };
@@ -902,6 +1000,9 @@ export function loginAsDemoStudent() {
 
 export function logoutStudent() {
   saveStudentSession(null);
+  if (isSupabaseConfigured()) {
+    signOutSupabase();
+  }
 }
 
 /* ============================================================================
