@@ -104,6 +104,13 @@ import {
   validateStrongPassword,
   formatPhoneInput,
   logoutStudent,
+  loadOnlineAttendanceMap,
+  recordOnlineLessonProgress,
+  ONLINE_PRESENCE_THRESHOLD_PCT,
+  loadLivePresenceMap,
+  touchLivePresence,
+  getPresenceStatusInfo,
+  subscribeLivePresence,
 } from '../services/lmsContentService';
 import {
   saveFileToVault,
@@ -162,10 +169,16 @@ export default function StudentPortalLMS({ onBackToLanding }) {
   const [replyTarget, setReplyTarget] = useState(null); // { id, authorName, authorRole, snippet }
   const chatScrollRef = useRef(null);
 
-  // Controles completos do Player BLACK (Scrubber, Volume, CC, Configurações, Mini Telinha, Fullscreen)
+  // Controles completos do Player BLACK + Rastreio Automático de Presença Online (90%)
   const playerStageRef = useRef(null);
   const videoElRef = useRef(null);
+  const iframeElRef = useRef(null);
+  const maxWatchedSecRef = useRef(0);
+  const lastWatchSavedAtRef = useRef(0);
   const settingsPopoverRef = useRef(null);
+  const [onlineAttendanceMap, setOnlineAttendanceMap] = useState(() => loadOnlineAttendanceMap());
+  const [livePresenceMap, setLivePresenceMap] = useState(() => loadLivePresenceMap());
+  const [presenceClock, setPresenceClock] = useState(() => Date.now());
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [totalDurationSec, setTotalDurationSec] = useState(40 * 60);
@@ -330,6 +343,61 @@ export default function StudentPortalLMS({ onBackToLanding }) {
     };
   }, [activeNav, session?.id]);
 
+  // Heartbeat de Presença Online do Aluno + Escuta em tempo real do status do Professor
+  useEffect(() => {
+    const unsub = subscribeLivePresence((nextMap) => {
+      setLivePresenceMap(nextMap);
+      setPresenceClock(Date.now());
+    });
+    const clockTimer = window.setInterval(() => setPresenceClock(Date.now()), 15000);
+
+    if (!session?.id) {
+      return () => {
+        unsub();
+        window.clearInterval(clockTimer);
+      };
+    }
+
+    const pingActive = (active = true) => {
+      const next = touchLivePresence({
+        userId: session.id,
+        role: 'student',
+        name: session.nome,
+        active,
+        activity: activeNav === 'aulas' ? 'Assistindo Aulas 200h' : 'Portal do Aluno',
+      });
+      setLivePresenceMap(next);
+    };
+
+    pingActive(document.visibilityState !== 'hidden');
+    const hb = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        pingActive(true);
+      }
+    }, 12000);
+
+    const onVisibility = () => pingActive(document.visibilityState !== 'hidden');
+    const onUnload = () => pingActive(false);
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
+
+    return () => {
+      unsub();
+      window.clearInterval(clockTimer);
+      window.clearInterval(hb);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [session?.id, session?.nome, activeNav]);
+
+  const professorPresence = useMemo(
+    () => getPresenceStatusInfo('admin-cleve', livePresenceMap, presenceClock),
+    [livePresenceMap, presenceClock]
+  );
+
   const financeSummary = useMemo(() => {
     const pagas = installments.filter((p) => p.status === 'paga');
     const abertas = installments.filter((p) => p.status === 'aberta' || p.status === 'atrasada');
@@ -478,33 +546,188 @@ export default function StudentPortalLMS({ onBackToLanding }) {
   const activeAula = activeModule ? activeModule.aulas[activeAulaIndex] || activeModule.aulas[0] : null;
   const activeAulaComments = activeAula ? lessonComments[activeAula.id] || [] : [];
 
-  // Reinicia timer/controles ao trocar de aula (sempre acima de qualquer return condicional — Rules of Hooks!)
+  const getTrackedEmbedUrl = (rawUrl = '') => {
+    const u = String(rawUrl || '').trim();
+    if (!u) return '';
+    const ytMatch =
+      u.match(/youtube\.com\/embed\/([a-zA-Z0-9_-]+)/) ||
+      u.match(/youtube\.com\/watch\?v=([a-zA-Z0-9_-]+)/) ||
+      u.match(/youtu\.be\/([a-zA-Z0-9_-]+)/);
+    if (ytMatch && ytMatch[1]) {
+      return `https://www.youtube.com/embed/${ytMatch[1]}?enablejsapi=1&rel=0&modestbranding=1`;
+    }
+    return u;
+  };
+
+  const getStudentLessonWatchPct = (aulaId) => {
+    const sid = session?.id || 'demo-student-001';
+    if (completedLessonIds.includes(aulaId)) {
+      return Math.max(ONLINE_PRESENCE_THRESHOLD_PCT, onlineAttendanceMap[sid]?.[aulaId]?.pct || 100);
+    }
+    return onlineAttendanceMap[sid]?.[aulaId]?.pct || 0;
+  };
+
+  const syncOnlineWatchProgress = (watchedSec, durSec) => {
+    if (!activeAula || !activeModule || !session?.id) return;
+    const safeDur = Math.max(60, Math.round(durSec || totalDurationSec || 60));
+    const clampedWatched = Math.max(0, Math.min(safeDur, watchedSec || 0));
+    if (clampedWatched > maxWatchedSecRef.current) {
+      maxWatchedSecRef.current = clampedWatched;
+    }
+
+    const nowMs = Date.now();
+    const pctNow = Math.min(100, Math.round((maxWatchedSecRef.current / safeDur) * 100));
+    const shouldFlush =
+      pctNow >= ONLINE_PRESENCE_THRESHOLD_PCT || nowMs - lastWatchSavedAtRef.current >= 2500;
+    if (!shouldFlush) return;
+
+    lastWatchSavedAtRef.current = nowMs;
+    const { map, entry, justReachedPresence } = recordOnlineLessonProgress({
+      studentId: session.id,
+      lessonId: activeAula.id,
+      watchedSec: maxWatchedSecRef.current,
+      durationSec: safeDur,
+      thresholdPct: ONLINE_PRESENCE_THRESHOLD_PCT,
+    });
+    setOnlineAttendanceMap(map);
+
+    if (entry?.present && !completedLessonIds.includes(activeAula.id)) {
+      const modLessonIds = activeModule.aulas.map((a) => a.id);
+      const nextLessons = Array.from(new Set([...completedLessonIds, activeAula.id]));
+      const allModDone = modLessonIds.every((id) => nextLessons.includes(id));
+      const nextMods = allModDone
+        ? Array.from(new Set([...completedModuleIds, activeModule.modulo]))
+        : completedModuleIds;
+
+      setProgressState((prev) => ({
+        ...prev,
+        completedLessonIds: nextLessons,
+        completedModuleIds: nextMods,
+      }));
+
+      if (justReachedPresence || allModDone) {
+        showToast(
+          allModDone
+            ? `✓ 90% concluídos! Presença Online registrada e Módulo ${activeModule.modulo} finalizado.`
+            : '✓ 90% da aula assistidos — Presença Online registrada automaticamente!',
+          'success'
+        );
+      }
+    }
+  };
+
+  // Reinicia/restaura timer/controles ao trocar de aula (sempre acima de qualquer return condicional — Rules of Hooks!)
   useEffect(() => {
     if (!activeAula) return;
-    setCurrentTimeSec(0);
-    setTotalDurationSec(Math.max(60, (activeAula.duracaoMin || 40) * 60));
+    const defaultDur = Math.max(60, (activeAula.duracaoMin || 40) * 60);
+    const sid = session?.id || 'demo-student-001';
+    const saved = onlineAttendanceMap[sid]?.[activeAula.id];
+    const restoredSec = saved?.maxWatchedSec ? Math.min(defaultDur, saved.maxWatchedSec) : 0;
+    maxWatchedSecRef.current = completedLessonIds.includes(activeAula.id)
+      ? Math.max(restoredSec, Math.round(defaultDur * 0.9))
+      : restoredSec;
+    lastWatchSavedAtRef.current = 0;
+
+    setCurrentTimeSec(completedLessonIds.includes(activeAula.id) ? 0 : restoredSec);
+    setTotalDurationSec(saved?.durationSec || defaultDur);
     setIsPlaying(false);
     setSettingsOpen(false);
     setSettingsView('root');
   }, [activeAula?.id]);
 
-  // Avança contador quando Play está ativo (para vídeos demo / slides interativos sem <video> nativo)
+  // Avança contador quando Play está ativo (e também em aulas de leitura/slides ou iframe externo)
   useEffect(() => {
+    if (!activeAula || selectedModuleIndex === null) return undefined;
     const isDirectVideoFile =
-      activeAula?.videoUrl && /\.(mp4|webm|ogg)(\?.*)?$/i.test(activeAula.videoUrl);
-    if (!isPlaying || isDirectVideoFile || selectedModuleIndex === null) return undefined;
+      activeAula.videoUrl && /\.(mp4|webm|ogg)(\?.*)?$/i.test(activeAula.videoUrl);
+    const isYouTubeUrl =
+      activeAula.videoUrl && /(youtube\.com|youtu\.be)/i.test(activeAula.videoUrl);
+    const isReadingOrSlide =
+      activeAula.tipo === 'LEITURA' ||
+      activeAula.tipo === 'SLIDES' ||
+      activeAula.tipo === 'IMAGEM' ||
+      (/\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i.test(activeAula.videoUrl || ''));
+    const isExternalNonYtIframe =
+      Boolean(activeAula.videoUrl) && !isDirectVideoFile && !isYouTubeUrl && !isReadingOrSlide;
+
+    if (isDirectVideoFile || isYouTubeUrl) return undefined;
+    const shouldTick = isPlaying || isReadingOrSlide || isExternalNonYtIframe;
+    if (!shouldTick) return undefined;
+
+    const stepSec = isPlaying ? playbackRate : 1;
     const interval = window.setInterval(() => {
       setCurrentTimeSec((prev) => {
-        const next = prev + playbackRate;
-        if (next >= totalDurationSec) {
+        const next = Math.min(totalDurationSec, prev + stepSec);
+        syncOnlineWatchProgress(next, totalDurationSec);
+        if (next >= totalDurationSec && isPlaying) {
           setIsPlaying(false);
-          return totalDurationSec;
         }
         return next;
       });
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [isPlaying, playbackRate, totalDurationSec, activeAula?.videoUrl, selectedModuleIndex]);
+  }, [
+    isPlaying,
+    playbackRate,
+    totalDurationSec,
+    activeAula?.id,
+    activeAula?.videoUrl,
+    activeAula?.tipo,
+    selectedModuleIndex,
+    session?.id,
+  ]);
+
+  // Escuta progresso real do YouTube Embed (enablejsapi=1) e impede pular à frente antes dos 90%
+  useEffect(() => {
+    if (selectedModuleIndex === null || !activeAula?.videoUrl) return undefined;
+    if (!/(youtube\.com|youtu\.be)/i.test(activeAula.videoUrl)) return undefined;
+
+    const onYtMessage = (event) => {
+      if (!String(event.origin || '').includes('youtube')) return;
+      let data = event.data;
+      if (typeof data === 'string') {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          return;
+        }
+      }
+      if (!data || data.event !== 'infoDelivery' || !data.info) return;
+      const { currentTime, duration } = data.info;
+      if (typeof duration === 'number' && duration > 10) {
+        setTotalDurationSec(Math.floor(duration));
+      }
+      if (typeof currentTime === 'number' && Number.isFinite(currentTime)) {
+        const dur = typeof duration === 'number' && duration > 10 ? duration : totalDurationSec;
+        const done = completedLessonIds.includes(activeAula.id);
+        if (!done && currentTime > maxWatchedSecRef.current + 4) {
+          iframeElRef.current?.contentWindow?.postMessage(
+            JSON.stringify({
+              event: 'command',
+              func: 'seekTo',
+              args: [maxWatchedSecRef.current, true],
+            }),
+            '*'
+          );
+          return;
+        }
+        setCurrentTimeSec(currentTime);
+        syncOnlineWatchProgress(currentTime, dur);
+      }
+    };
+
+    window.addEventListener('message', onYtMessage);
+    const poll = window.setInterval(() => {
+      iframeElRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ event: 'listening', id: 1 }),
+        '*'
+      );
+    }, 1500);
+    return () => {
+      window.removeEventListener('message', onYtMessage);
+      window.clearInterval(poll);
+    };
+  }, [selectedModuleIndex, activeAula?.id, activeAula?.videoUrl, totalDurationSec, session?.id]);
 
   // Aplica velocidade ao elemento <video> nativo
   useEffect(() => {
@@ -626,10 +849,18 @@ export default function StudentPortalLMS({ onBackToLanding }) {
   };
 
   const handleSeek = (nextSec) => {
-    const clamped = Math.max(0, Math.min(totalDurationSec || 1, Number(nextSec) || 0));
-    setCurrentTimeSec(clamped);
+    const requested = Math.max(0, Math.min(totalDurationSec || 1, Number(nextSec) || 0));
+    const alreadyDone = activeAula && completedLessonIds.includes(activeAula.id);
+    if (!alreadyDone && requested > maxWatchedSecRef.current + 3) {
+      const clampedBack = maxWatchedSecRef.current;
+      setCurrentTimeSec(clampedBack);
+      if (videoElRef.current) videoElRef.current.currentTime = clampedBack;
+      showToast('Avanço bloqueado até assistir à aula (90% para presença automática).', 'info');
+      return;
+    }
+    setCurrentTimeSec(requested);
     if (videoElRef.current) {
-      videoElRef.current.currentTime = clamped;
+      videoElRef.current.currentTime = requested;
     }
   };
 
@@ -891,6 +1122,14 @@ export default function StudentPortalLMS({ onBackToLanding }) {
   };
 
   const handleLogout = () => {
+    if (session?.id) {
+      touchLivePresence({
+        userId: session.id,
+        role: 'student',
+        name: session.nome,
+        active: false,
+      });
+    }
     logoutStudent();
     setSession(null);
   };
@@ -971,6 +1210,21 @@ export default function StudentPortalLMS({ onBackToLanding }) {
   const toggleLessonCompleted = (mod, lessonId) => {
     const modLessonIds = mod.aulas.map((a) => a.id);
     const currentlyDone = completedLessonIds.includes(lessonId);
+    const targetLesson = mod.aulas.find((a) => a.id === lessonId);
+    const currentWatchPct = getStudentLessonWatchPct(lessonId);
+    const isReadingType =
+      targetLesson?.tipo === 'LEITURA' ||
+      targetLesson?.tipo === 'SLIDES' ||
+      targetLesson?.tipo === 'IMAGEM';
+
+    if (!currentlyDone && !isReadingType && currentWatchPct < ONLINE_PRESENCE_THRESHOLD_PCT) {
+      showToast(
+        `Assista pelo menos ${ONLINE_PRESENCE_THRESHOLD_PCT}% desta aula (${currentWatchPct}% concluídos) para registrar presença automática.`,
+        'info'
+      );
+      return;
+    }
+
     const nextLessons = currentlyDone
       ? completedLessonIds.filter((id) => id !== lessonId)
       : [...completedLessonIds, lessonId];
@@ -981,6 +1235,18 @@ export default function StudentPortalLMS({ onBackToLanding }) {
       ? Array.from(new Set([...prevMods, mod.modulo]))
       : prevMods.filter((id) => id !== mod.modulo);
 
+    if (!currentlyDone && session?.id && targetLesson) {
+      const dur = Math.max(60, (targetLesson.duracaoMin || 40) * 60);
+      const { map } = recordOnlineLessonProgress({
+        studentId: session.id,
+        lessonId,
+        watchedSec: dur,
+        durationSec: dur,
+        thresholdPct: ONLINE_PRESENCE_THRESHOLD_PCT,
+      });
+      setOnlineAttendanceMap(map);
+    }
+
     setProgressState((prev) => ({
       ...prev,
       completedLessonIds: nextLessons,
@@ -990,7 +1256,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
     if (!currentlyDone && allModLessonsDone) {
       showToast(`Parabéns! Você concluiu todas as aulas do Módulo ${mod.modulo}!`, 'success');
     } else if (!currentlyDone) {
-      showToast('Aula marcada como concluída ✓', 'success');
+      showToast('Aula concluída e presença online registrada ✓', 'success');
     }
   };
 
@@ -1835,19 +2101,44 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                         }
                       }}
                       onTimeUpdate={(e) => {
-                        setCurrentTimeSec(e.currentTarget.currentTime || 0);
+                        const t = e.currentTarget.currentTime || 0;
+                        const d = e.currentTarget.duration || totalDurationSec;
+                        const done = completedLessonIds.includes(activeAula.id);
+                        if (!done && t > maxWatchedSecRef.current + 3) {
+                          e.currentTarget.currentTime = maxWatchedSecRef.current;
+                          return;
+                        }
+                        setCurrentTimeSec(t);
+                        syncOnlineWatchProgress(t, d);
+                      }}
+                      onSeeking={(e) => {
+                        const done = completedLessonIds.includes(activeAula.id);
+                        if (!done && e.currentTarget.currentTime > maxWatchedSecRef.current + 3) {
+                          e.currentTarget.currentTime = maxWatchedSecRef.current;
+                          showToast('Avanço bloqueado até assistir à aula (90% para presença).', 'info');
+                        }
                       }}
                       onPlay={() => setIsPlaying(true)}
                       onPause={() => setIsPlaying(false)}
-                      onEnded={() => setIsPlaying(false)}
+                      onEnded={() => {
+                        setIsPlaying(false);
+                        syncOnlineWatchProgress(totalDurationSec, totalDurationSec);
+                      }}
                       className="w-full h-full bg-black cursor-pointer"
                     />
                   ) : activeAula.videoUrl ? (
                     <iframe
-                      src={activeAula.videoUrl}
+                      ref={iframeElRef}
+                      src={getTrackedEmbedUrl(activeAula.videoUrl)}
                       title={activeAula.titulo}
                       className="w-full h-full"
                       allowFullScreen
+                      onLoad={() => {
+                        iframeElRef.current?.contentWindow?.postMessage(
+                          JSON.stringify({ event: 'listening', id: 1 }),
+                          '*'
+                        );
+                      }}
                     />
                   ) : (
                     /* Palco Cinematográfico Oficial — Nome idêntico ao de baixo! */
@@ -2268,12 +2559,14 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                         className={`px-3.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition-colors ${
                           completedLessonIds.includes(activeAula.id)
                             ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                            : 'bg-[#ED101C] hover:bg-[#C80B15] border-[#ED101C] text-white shadow-red-glow-sm'
+                            : 'bg-[#171923] hover:bg-[#ED101C] border-white/15 hover:border-[#ED101C] text-white'
                         }`}
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
                         <span>
-                          {completedLessonIds.includes(activeAula.id) ? 'Concluída ✓' : 'Concluir aula'}
+                          {completedLessonIds.includes(activeAula.id)
+                            ? `Presença ${getStudentLessonWatchPct(activeAula.id)}% ✓`
+                            : `Assistido ${getStudentLessonWatchPct(activeAula.id)}% • Meta 90%`}
                         </span>
                       </button>
                     </div>
@@ -2383,14 +2676,14 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                           className={`w-full py-2.5 px-4 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-2 border transition-colors ${
                             completedLessonIds.includes(activeAula.id)
                               ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                              : 'bg-[#ED101C] hover:bg-[#C80B15] border-[#ED101C] text-white shadow-red-glow-sm'
+                              : 'bg-[#171923] hover:bg-[#ED101C] border-white/15 hover:border-[#ED101C] text-white'
                           }`}
                         >
                           <CheckCircle2 className="w-4 h-4" />
                           <span>
                             {completedLessonIds.includes(activeAula.id)
-                              ? 'Aula Concluída ✓'
-                              : 'Concluir esta aula'}
+                              ? `Presença Online (${getStudentLessonWatchPct(activeAula.id)}%) ✓`
+                              : `Assistido ${getStudentLessonWatchPct(activeAula.id)}% • Presença em 90%`}
                           </span>
                         </button>
 
@@ -2440,16 +2733,29 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                         activeModule.materiais.length > 0 ? 'xl:col-span-8' : 'xl:col-span-12'
                       } rounded-2xl bg-[#101218] border border-white/10 overflow-hidden flex-col shadow-xl`}
                     >
-                      {/* Cabeçalho do Chat */}
-                      <div className="px-4 py-3 bg-[#14161E] border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+                      {/* Cabeçalho do Chat com Status Ao Vivo do Professor */}
+                      <div className="px-4 py-3 bg-[#14161E] border-b border-white/10 flex flex-wrap items-center justify-between gap-2 shrink-0">
                         <div className="flex items-center gap-2 min-w-0">
                           <MessageSquare className="w-4 h-4 text-[#ED101C] shrink-0" />
                           <h4 className="font-display font-extrabold text-xs sm:text-sm text-white truncate">
                             Dúvidas &amp; Comentários ({activeAulaComments.length})
                           </h4>
                         </div>
-                        <span className="hidden sm:inline text-[11px] font-mono text-white/50 shrink-0">
-                          Alunos (esq.) • Professor (dir.)
+                        <span
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] font-medium border shrink-0 ${
+                            professorPresence.online
+                              ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
+                              : 'bg-white/[0.04] border-white/10 text-white/60'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                              professorPresence.online ? 'bg-emerald-400 animate-pulse' : 'bg-white/35'
+                            }`}
+                          />
+                          <span className="truncate max-w-[230px]">
+                            Prof. Cleverson • {professorPresence.label}
+                          </span>
                         </span>
                       </div>
 
@@ -2867,7 +3173,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                                           <div
                                             className="h-full bg-[#ED101C]"
                                             style={{
-                                              width: done ? '100%' : isCurrentItem ? '45%' : '0%',
+                                              width: `${getStudentLessonWatchPct(aula.id)}%`,
                                             }}
                                           />
                                         </div>
@@ -3013,7 +3319,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                                           <div
                                             className="h-full bg-[#ED101C]"
                                             style={{
-                                              width: done ? '100%' : isCurrentItem ? '45%' : '0%',
+                                              width: `${getStudentLessonWatchPct(aula.id)}%`,
                                             }}
                                           />
                                         </div>
@@ -4675,9 +4981,25 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                 {/* Banner Suporte WhatsApp BLACK */}
                 <div className="p-5 sm:p-7 rounded-3xl bg-gradient-to-br from-[#19070B] via-[#101219] to-[#0B0C10] border border-[#ED101C]/45 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-[0_18px_45px_rgba(0,0,0,0.55)]">
                   <div className="space-y-1 text-center sm:text-left">
-                    <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-[#FF5A65]">
-                      Suporte Oficial ao Aluno
-                    </span>
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                      <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-[#FF5A65]">
+                        Suporte Oficial ao Aluno
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
+                          professorPresence.online
+                            ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
+                            : 'bg-white/[0.04] border-white/10 text-white/60'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            professorPresence.online ? 'bg-emerald-400 animate-pulse' : 'bg-white/35'
+                          }`}
+                        />
+                        <span>Prof. Cleverson • {professorPresence.label}</span>
+                      </span>
+                    </div>
                     <h2 className="font-display font-extrabold text-xl sm:text-2xl text-white">
                       Precisa de ajuda com o curso?
                     </h2>

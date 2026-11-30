@@ -15,6 +15,8 @@ import {
   PARCELAS_FINANCEIRO_DEMO,
   COMUNICADOS_OFICIAIS_200H,
 } from '../data/courseContent200h';
+import { isSupabaseReady } from './supabaseClient';
+import { queueSupabaseKeyPush, startSupabaseCloudSync } from './supabaseSyncService';
 
 const STORAGE_KEYS = {
   SESSION: 'black_aph_student_session_v1',
@@ -30,6 +32,8 @@ const STORAGE_KEYS = {
   STUDENTS_ADMIN: 'black_aph_admin_students_200h_v1',
   EXPENSES_ADMIN: 'black_aph_admin_expenses_v1',
   ATTENDANCE_ADMIN: 'black_aph_admin_attendance_v1',
+  ONLINE_ATTENDANCE: 'black_aph_online_attendance_v1',
+  LIVE_PRESENCE: 'black_aph_live_presence_v1',
   ADMIN_PROFILE: 'black_aph_admin_profile_v1',
   LOCK_MIGRATION: 'black_aph_module_lock_migration_v2',
   LESSON_RATINGS: 'black_aph_lesson_ratings_v1',
@@ -54,12 +58,15 @@ function safeWrite(key, value) {
   } catch {
     // ignora erro de quota
   }
+  queueSupabaseKeyPush(key, value);
+}
+
+export function initSupabaseCloudSync() {
+  return startSupabaseCloudSync();
 }
 
 export function isSupabaseConfigured() {
-  return Boolean(
-    import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY
-  );
+  return isSupabaseReady();
 }
 
 function ensureModuleLockPolicyMigration() {
@@ -895,4 +902,328 @@ export function loginAsDemoStudent() {
 
 export function logoutStudent() {
   saveStudentSession(null);
+}
+
+/* ============================================================================
+   9. PRESENÇA ONLINE AUTOMÁTICA (REGRA DE 90% DE AULA ASSISTIDA)
+============================================================================ */
+export const ONLINE_PRESENCE_THRESHOLD_PCT = 90;
+
+function buildDefaultOnlineAttendanceSeed() {
+  const seed = {};
+  const demoProgress = loadStudentProgress();
+  const completedSet = new Set(demoProgress?.completedLessonIds || []);
+  const alunos = loadAdminStudents();
+  const baseStamp = '30/11/2026 • 10:30';
+
+  alunos.forEach((st, stIdx) => {
+    const mapForStudent = {};
+    const modsDone = Number(st.modulosConcluidos || 0);
+
+    MODULOS_200H_ESTRUTURADOS.forEach((mod, modIdx) => {
+      mod.aulas.forEach((aula, aIdx) => {
+        const durSec = Math.max(60, (aula.duracaoMin || 40) * 60);
+        if (st.id === 'demo-student-001') {
+          if (completedSet.has(aula.id)) {
+            mapForStudent[aula.id] = {
+              pct: 96,
+              maxWatchedSec: Math.round(durSec * 0.96),
+              durationSec: durSec,
+              present: true,
+              completedAt: baseStamp,
+              updatedAt: baseStamp,
+            };
+          }
+          return;
+        }
+
+        if (modIdx < modsDone) {
+          const pct = Math.min(100, 92 + ((stIdx + modIdx + aIdx) % 8));
+          mapForStudent[aula.id] = {
+            pct,
+            maxWatchedSec: Math.round((durSec * pct) / 100),
+            durationSec: durSec,
+            present: true,
+            completedAt: baseStamp,
+            updatedAt: baseStamp,
+          };
+        } else if (modIdx === modsDone && aIdx === 0) {
+          const pct = 35 + ((stIdx * 17) % 45);
+          mapForStudent[aula.id] = {
+            pct,
+            maxWatchedSec: Math.round((durSec * pct) / 100),
+            durationSec: durSec,
+            present: false,
+            updatedAt: baseStamp,
+          };
+        }
+      });
+    });
+
+    seed[st.id] = mapForStudent;
+  });
+
+  return seed;
+}
+
+export function loadOnlineAttendanceMap() {
+  const saved = safeRead(STORAGE_KEYS.ONLINE_ATTENDANCE, null);
+  if (saved && typeof saved === 'object' && Object.keys(saved).length > 0) {
+    return saved;
+  }
+  const seeded = buildDefaultOnlineAttendanceSeed();
+  safeWrite(STORAGE_KEYS.ONLINE_ATTENDANCE, seeded);
+  return seeded;
+}
+
+export function saveOnlineAttendanceMap(map) {
+  safeWrite(STORAGE_KEYS.ONLINE_ATTENDANCE, map && typeof map === 'object' ? map : {});
+}
+
+export function recordOnlineLessonProgress({
+  studentId = 'demo-student-001',
+  lessonId,
+  watchedSec = 0,
+  durationSec = 60,
+  thresholdPct = ONLINE_PRESENCE_THRESHOLD_PCT,
+}) {
+  if (!studentId || !lessonId) return { map: loadOnlineAttendanceMap(), entry: null, justReachedPresence: false };
+
+  const currentMap = loadOnlineAttendanceMap();
+  const studentMap = { ...(currentMap[studentId] || {}) };
+  const prev = studentMap[lessonId] || {
+    pct: 0,
+    maxWatchedSec: 0,
+    durationSec: Math.max(60, durationSec),
+    present: false,
+  };
+
+  const safeDur = Math.max(60, Math.round(durationSec || prev.durationSec || 60));
+  const safeMax = Math.max(prev.maxWatchedSec || 0, Math.min(safeDur, Math.round(watchedSec || 0)));
+  const computedPct = Math.min(100, Math.max(prev.pct || 0, Math.round((safeMax / safeDur) * 100)));
+  const wasPresent = Boolean(prev.present);
+  const isNowPresent = wasPresent || computedPct >= thresholdPct;
+
+  const now = new Date();
+  const stamp = `${now.toLocaleDateString('pt-BR')} • ${now.toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  })}`;
+
+  const entry = {
+    pct: computedPct,
+    maxWatchedSec: safeMax,
+    durationSec: safeDur,
+    present: isNowPresent,
+    completedAt: prev.completedAt || (isNowPresent ? stamp : undefined),
+    updatedAt: stamp,
+  };
+
+  const nextMap = {
+    ...currentMap,
+    [studentId]: {
+      ...studentMap,
+      [lessonId]: entry,
+    },
+  };
+  saveOnlineAttendanceMap(nextMap);
+
+  return {
+    map: nextMap,
+    entry,
+    justReachedPresence: !wasPresent && isNowPresent,
+  };
+}
+
+/* ============================================================================
+   10. STATUS ONLINE / OFFLINE & "VISTO POR ÚLTIMO" EM TEMPO REAL (PROF ↔ ALUNO)
+============================================================================ */
+export const PRESENCE_ONLINE_TTL_MS = 45000;
+const PRESENCE_CHANNEL_NAME = 'black_aph_live_presence_ch';
+
+function broadcastPresenceChange() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function') {
+      const ch = new window.BroadcastChannel(PRESENCE_CHANNEL_NAME);
+      ch.postMessage({ type: 'presence_updated', at: Date.now() });
+      ch.close();
+    }
+  } catch {
+    // ignora em navegadores restritos
+  }
+}
+
+function buildDefaultLivePresenceSeed() {
+  const now = Date.now();
+  const alunos = loadAdminStudents();
+  const seed = {
+    'admin-cleve': {
+      userId: 'admin-cleve',
+      role: 'admin',
+      name: 'Cleverson Black',
+      isActiveTab: false,
+      lastSeenMs: now - 28 * 60 * 1000,
+      activity: 'Coordenação APH',
+    },
+  };
+
+  const offsetsMin = [18, 95, 240, 1140, 1520, 2900];
+  alunos.forEach((st, idx) => {
+    const minsAgo = offsetsMin[idx % offsetsMin.length];
+    seed[st.id] = {
+      userId: st.id,
+      role: 'student',
+      name: st.nome,
+      isActiveTab: false,
+      lastSeenMs: now - minsAgo * 60 * 1000,
+      activity: st.modulosConcluidos > 0 ? `Módulo ${String(Math.min(11, st.modulosConcluidos)).padStart(2, '0')}` : 'Portal do Aluno',
+    };
+  });
+  return seed;
+}
+
+export function loadLivePresenceMap() {
+  const saved = safeRead(STORAGE_KEYS.LIVE_PRESENCE, null);
+  if (saved && typeof saved === 'object' && Object.keys(saved).length > 0) {
+    return saved;
+  }
+  const seeded = buildDefaultLivePresenceSeed();
+  safeWrite(STORAGE_KEYS.LIVE_PRESENCE, seeded);
+  return seeded;
+}
+
+export function touchLivePresence({
+  userId,
+  role = 'student',
+  name = '',
+  active = true,
+  activity = '',
+}) {
+  if (!userId) return loadLivePresenceMap();
+  const map = loadLivePresenceMap();
+  const prev = map[userId] || {};
+  const next = {
+    ...map,
+    [userId]: {
+      ...prev,
+      userId,
+      role,
+      name: name || prev.name || '',
+      isActiveTab: Boolean(active),
+      lastSeenMs: Date.now(),
+      activity: activity || prev.activity || '',
+    },
+  };
+  safeWrite(STORAGE_KEYS.LIVE_PRESENCE, next);
+  broadcastPresenceChange();
+  return next;
+}
+
+export function formatLastSeenPtBr(lastSeenMs) {
+  if (!lastSeenMs || !Number.isFinite(lastSeenMs)) {
+    return { full: 'Ainda sem registro de acesso', short: 'Offline' };
+  }
+  const seen = new Date(lastSeenMs);
+  const now = new Date();
+  const timeStr = seen.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+  const sameDay =
+    seen.getFullYear() === now.getFullYear() &&
+    seen.getMonth() === now.getMonth() &&
+    seen.getDate() === now.getDate();
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    seen.getFullYear() === yesterday.getFullYear() &&
+    seen.getMonth() === yesterday.getMonth() &&
+    seen.getDate() === yesterday.getDate();
+
+  if (sameDay) {
+    return {
+      full: `Visto por último hoje às ${timeStr}`,
+      short: `Hoje às ${timeStr}`,
+    };
+  }
+  if (isYesterday) {
+    return {
+      full: `Visto por último ontem às ${timeStr}`,
+      short: `Ontem às ${timeStr}`,
+    };
+  }
+  const dateStr = seen.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  return {
+    full: `Visto por último em ${dateStr} às ${timeStr}`,
+    short: `${dateStr} às ${timeStr}`,
+  };
+}
+
+export function getPresenceStatusInfo(userId, map = null, nowMs = Date.now()) {
+  const source = map || loadLivePresenceMap();
+  const entry = source?.[userId];
+  if (!entry || !entry.lastSeenMs) {
+    return {
+      online: false,
+      label: 'Offline • Sem acesso recente',
+      shortLabel: 'Offline',
+      badgeText: 'Offline',
+      activity: '',
+    };
+  }
+
+  const online = Boolean(entry.isActiveTab) && nowMs - entry.lastSeenMs <= PRESENCE_ONLINE_TTL_MS;
+  if (online) {
+    return {
+      online: true,
+      label: 'Online agora',
+      shortLabel: 'Online agora',
+      badgeText: 'Online',
+      activity: entry.activity || '',
+    };
+  }
+
+  const formatted = formatLastSeenPtBr(entry.lastSeenMs);
+  return {
+    online: false,
+    label: formatted.full,
+    shortLabel: formatted.short,
+    badgeText: 'Offline',
+    activity: entry.activity || '',
+  };
+}
+
+export function resolveStudentPresenceId(studentName = '', studentsList = []) {
+  const clean = String(studentName || '').trim().toLowerCase();
+  if (!clean) return '';
+  const match = studentsList.find((s) => String(s.nome || '').trim().toLowerCase() === clean);
+  return match?.id || '';
+}
+
+export function subscribeLivePresence(onUpdate) {
+  if (typeof window === 'undefined') return () => {};
+  const handleStorage = (e) => {
+    if (!e || e.key === STORAGE_KEYS.LIVE_PRESENCE) {
+      onUpdate(loadLivePresenceMap());
+    }
+  };
+  window.addEventListener('storage', handleStorage);
+
+  let channel = null;
+  try {
+    if (typeof window.BroadcastChannel === 'function') {
+      channel = new window.BroadcastChannel(PRESENCE_CHANNEL_NAME);
+      channel.onmessage = () => onUpdate(loadLivePresenceMap());
+    }
+  } catch {
+    channel = null;
+  }
+
+  return () => {
+    window.removeEventListener('storage', handleStorage);
+    try {
+      channel?.close();
+    } catch {
+      // ignora
+    }
+  };
 }

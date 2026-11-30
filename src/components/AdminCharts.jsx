@@ -646,10 +646,10 @@ function getShade(color) {
 }
 
 /**
- * Gráfico Circular 3D Escalonado com Brilho Glossy (Fiel à referência 3D enviada!)
- * - Cada fatia tem altura 3D proporcional ao seu percentual (maiores mais altas, menores mais baixas)
- * - Paredes cilíndricas extrudadas, brilho especular 3D e sombra suave no piso
- * - 100% dinâmico e interativo: passar o mouse na fatia ou na legenda eleva a fatia em 3D!
+ * Gráfico Circular 3D Conectado com Brilho Glossy
+ * - Todas as fatias compartilham a mesma altura e centro 3D (100% conectadas, sem degraus quebrados)
+ * - Ordenação em camadas separadas (paredes frontais -> faces superiores -> fatia em destaque -> rótulos)
+ * - Trata 100% (1 fatia única), fatias pequenas (< 8% com chamada externa) e responsividade mobile/desktop
  */
 export function InstallmentsDonutChart({ data = [] }) {
   const [hoveredName, setHoveredName] = useState(null);
@@ -660,21 +660,17 @@ export function InstallmentsDonutChart({ data = [] }) {
     activeItems.reduce((acc, d) => acc + Number(d.value || 0), 0)
   );
 
-  // Centro e raios da elipse isométrica 3D (mais ampla e generosa para excelente leitura)
+  // Centro e raios da elipse isométrica 3D (com folga segura para rótulos e hover dentro do viewBox)
   const cx = 140;
-  const cy = 124;
-  const rx = 104;
-  const ry = 56;
+  const cy = 126;
+  const rx = 100;
+  const ry = 52;
+  const baseHeight3D = 36;
 
-  // Ordena do maior para o menor para posicionar:
-  // Maior (ex: 50%) atrás-esquerda | 2º (ex: 30%) direita | Menores (ex: 10%, 10%) na FRENTE (parte mais larga e visível!)
+  // Ordena do maior para o menor para manter fatias menores no palco frontal aberto
   const ordered = [...activeItems].sort((a, b) => Number(b.value) - Number(a.value));
 
-  // Começa em +140° (0.78 * PI, frente-esquerda):
-  // - Maior varre esquerda + trás + topo
-  // - 2º maior varre direita + frente-direita
-  // - Fatias menores (10% / 10%) ficam exatamente no palco FRONTAL (68° a 140°), totalmente abertas e legíveis!
-  let currentAngle = Math.PI * 0.78;
+  let currentAngle = Math.PI * 0.82;
   const slices = ordered.map((item, idx) => {
     const frac = Number(item.value) / total;
     const sweep = frac * Math.PI * 2;
@@ -683,27 +679,19 @@ export function InstallmentsDonutChart({ data = [] }) {
     currentAngle = endAngle;
 
     const midAngle = (startAngle + endAngle) / 2;
-
-    // Alturas 3D harmônicas e próximas (34px a 48px) — mantém o charme escalonado sem afundar fatias de 10%!
-    const gentleStep = Math.max(0, (ordered.length - 1 - idx) * 2.5);
-    const height3D = Math.round(34 + frac * 15 + gentleStep);
     const shade = getShade(item.color);
 
     return {
       ...item,
       idx,
       frac,
+      sweep,
       startAngle,
       endAngle,
       midAngle,
-      height3D,
       shade,
-      depthY: Math.sin(midAngle),
     };
   });
-
-  // Painter's algorithm: desenha primeiro fatias ao fundo (menor sin) e por último as da frente (maior sin)
-  const sortedForPaint = [...slices].sort((a, b) => a.depthY - b.depthY);
 
   const pt = (angle, yOffset = 0, scale = 1) => ({
     x: cx + rx * scale * Math.cos(angle),
@@ -718,18 +706,156 @@ export function InstallmentsDonutChart({ data = [] }) {
       const fEnd = fStart + Math.PI;
       const s = Math.max(a0, fStart);
       const e = Math.min(a1, fEnd);
-      if (e - s > 0.01) {
+      if (e - s > 0.005) {
         segs.push([s, e]);
       }
     }
     return segs;
   };
 
+  const renderSliceFrontWalls = (s, bottomOffset = 0, topOffset = baseHeight3D) => {
+    const frontArcs = getFrontArcSegments(s.startAngle, s.endAngle);
+    return frontArcs.map(([fs, fe], arcIdx) => {
+      const pB0 = pt(fs, bottomOffset);
+      const pB1 = pt(fe, bottomOffset);
+      const pT0 = pt(fs, topOffset);
+      const pT1 = pt(fe, topOffset);
+      const arcLarge = fe - fs > Math.PI ? 1 : 0;
+      const sideD = [
+        `M ${pT0.x} ${pT0.y}`,
+        `A ${rx} ${ry} 0 ${arcLarge} 1 ${pT1.x} ${pT1.y}`,
+        `L ${pB1.x} ${pB1.y}`,
+        `A ${rx} ${ry} 0 ${arcLarge} 0 ${pB0.x} ${pB0.y}`,
+        'Z',
+      ].join(' ');
+      return (
+        <path
+          key={`${s.name}-wall-${arcIdx}-${bottomOffset}`}
+          d={sideD}
+          fill={`url(#pieSide-${s.idx})`}
+          className="cursor-pointer"
+          onMouseEnter={() => setHoveredName(s.name)}
+        />
+      );
+    });
+  };
+
+  const renderSliceTopFace = (s, lift = 0, isHovered = false) => {
+    const hTotal = baseHeight3D + lift;
+
+    // Caso especial: 100% em uma única fatia (arco completo 2π exige <ellipse> no SVG)
+    if (slices.length === 1 || s.frac >= 0.999) {
+      return (
+        <ellipse
+          cx={cx}
+          cy={cy - hTotal}
+          rx={rx}
+          ry={ry}
+          fill={`url(#pieTop-${s.idx})`}
+          stroke="rgba(255,255,255,0.45)"
+          strokeWidth={isHovered ? '1.6' : '0.9'}
+          className="cursor-pointer"
+          onMouseEnter={() => setHoveredName(s.name)}
+        />
+      );
+    }
+
+    const largeArc = s.sweep > Math.PI ? 1 : 0;
+    const t0 = pt(s.startAngle, hTotal);
+    const t1 = pt(s.endAngle, hTotal);
+    const tCenter = { x: cx, y: cy - hTotal };
+    const topPath = `M ${tCenter.x} ${tCenter.y} L ${t0.x} ${t0.y} A ${rx} ${ry} 0 ${largeArc} 1 ${t1.x} ${t1.y} Z`;
+
+    return (
+      <path
+        d={topPath}
+        fill={`url(#pieTop-${s.idx})`}
+        stroke="rgba(255,255,255,0.45)"
+        strokeWidth={isHovered ? '1.5' : '0.85'}
+        strokeLinejoin="round"
+        className="cursor-pointer"
+        onMouseEnter={() => setHoveredName(s.name)}
+      />
+    );
+  };
+
+  const renderSliceLabel = (s, lift = 0) => {
+    const hTotal = baseHeight3D + lift;
+    if (slices.length === 1 || s.frac >= 0.999) {
+      return (
+        <text
+          x={cx}
+          y={cy - hTotal + 6}
+          textAnchor="middle"
+          fill="#FFFFFF"
+          fontWeight="800"
+          fontSize="18"
+          className="pointer-events-none"
+          style={{ fontFamily: 'inherit', textShadow: '0 2px 8px rgba(0,0,0,0.85)' }}
+        >
+          {s.pct}%
+        </text>
+      );
+    }
+
+    // Fatias muito estreitas (< 8%) recebem rótulo nítido externo com micro-linha indicadora
+    if (s.frac < 0.08) {
+      const edgePt = pt(s.midAngle, hTotal, 0.92);
+      const outerPt = pt(s.midAngle, hTotal, 1.24);
+      const isRight = Math.cos(s.midAngle) >= 0;
+      return (
+        <g className="pointer-events-none">
+          <line
+            x1={edgePt.x}
+            y1={edgePt.y}
+            x2={outerPt.x}
+            y2={outerPt.y}
+            stroke="rgba(255,255,255,0.6)"
+            strokeWidth="1.1"
+          />
+          <text
+            x={outerPt.x + (isRight ? 4 : -4)}
+            y={outerPt.y + 4}
+            textAnchor={isRight ? 'start' : 'end'}
+            fill="#FFFFFF"
+            fontWeight="800"
+            fontSize="11.5"
+            style={{ fontFamily: 'inherit', textShadow: '0 2px 6px rgba(0,0,0,0.9)' }}
+          >
+            {s.pct}%
+          </text>
+        </g>
+      );
+    }
+
+    const scale = s.frac <= 0.14 ? 0.68 : s.frac <= 0.25 ? 0.6 : 0.54;
+    const labelPos = pt(s.midAngle, hTotal, scale);
+    return (
+      <text
+        x={labelPos.x}
+        y={labelPos.y + 4.5}
+        textAnchor="middle"
+        fill="#FFFFFF"
+        fontWeight="800"
+        fontSize={s.frac <= 0.14 ? '12.5' : '15.5'}
+        className="pointer-events-none"
+        style={{
+          fontFamily: 'inherit',
+          textShadow: '0 2px 6px rgba(0,0,0,0.88)',
+        }}
+      >
+        {s.pct}%
+      </text>
+    );
+  };
+
+  const hoveredSlice = slices.find((s) => s.name === hoveredName) || null;
+
   return (
     <div className="flex flex-col items-center gap-4 w-full min-w-0">
-      {/* PALCO CENTRALIZADO DO GRÁFICO CIRCULAR 3D (MAIOR, ENCAIXADO E COM 4 FATIAS NITÍDAS!) */}
+      {/* PALCO CENTRALIZADO DO GRÁFICO CIRCULAR 3D (CONECTADO E SEM QUEBRAS) */}
       <div
-        className="relative w-full max-w-[260px] sm:max-w-[285px] h-[188px] sm:h-[202px] mx-auto shrink-0 select-none"
+        className="relative w-full max-w-[265px] sm:max-w-[290px] h-[186px] sm:h-[202px] mx-auto shrink-0 select-none"
         onMouseLeave={() => setHoveredName(null)}
       >
         <svg
@@ -747,7 +873,6 @@ export function InstallmentsDonutChart({ data = [] }) {
 
             {slices.map((s) => (
               <React.Fragment key={`defs-${s.name}`}>
-                {/* 100% opaco: brilho colorido limpo sem vazar o fundo preto (zero manchas cinzas!) */}
                 <linearGradient id={`pieTop-${s.idx}`} x1="0" y1="0" x2="1" y2="1">
                   <stop offset="0%" stopColor={s.shade.topSpec} />
                   <stop offset="42%" stopColor={s.shade.topLight} />
@@ -765,94 +890,52 @@ export function InstallmentsDonutChart({ data = [] }) {
           </defs>
 
           {/* Sombra 3D suave no chão */}
-          <ellipse cx={cx} cy={cy + 14} rx={rx + 14} ry={ry + 6} fill="url(#pie3dFloorShadow)" />
+          <ellipse cx={cx} cy={cy + 13} rx={rx + 14} ry={ry + 6} fill="url(#pie3dFloorShadow)" />
 
-          {/* Renderização 3D de cada fatia (ordenado de trás para frente) */}
-          {sortedForPaint.map((s) => {
-            const isHovered = hoveredName === s.name;
-            const h = s.height3D;
-            const lift = isHovered ? 6 : 0;
-            const largeArc = s.endAngle - s.startAngle > Math.PI ? 1 : 0;
+          {/* CAMADA 1: Paredes cilíndricas frontais de todas as fatias (base sólida e contínua) */}
+          <g>{slices.map((s) => renderSliceFrontWalls(s, 0, baseHeight3D))}</g>
 
-            // Pontos da face superior
-            const t0 = pt(s.startAngle, h + lift);
-            const t1 = pt(s.endAngle, h + lift);
-            const tCenter = { x: cx, y: cy - h - lift };
+          {/* CAMADA 2: Faces superiores conectadas perfeitamente no mesmo plano 3D */}
+          <g>
+            {slices.map((s) => (
+              <React.Fragment key={`top-${s.name}`}>
+                {renderSliceTopFace(s, 0, false)}
+                {s.name !== hoveredName && renderSliceLabel(s, 0)}
+              </React.Fragment>
+            ))}
+          </g>
 
-            // Pontos da base
-            const b0 = pt(s.startAngle, lift);
-            const b1 = pt(s.endAngle, lift);
-            const bCenter = { x: cx, y: cy - lift };
-
-            // Caminho da tampa superior (setor elíptico)
-            const topPath = `M ${tCenter.x} ${tCenter.y} L ${t0.x} ${t0.y} A ${rx} ${ry} 0 ${largeArc} 1 ${t1.x} ${t1.y} Z`;
-
-            // Paredes internas retas (corte radial 3D)
+          {/* CAMADA 3: Fatia destacada no hover (eleva apenas a borda superior acima do plano base) */}
+          {hoveredSlice && (() => {
+            const lift = 6;
+            const hTotal = baseHeight3D + lift;
+            const b0 = pt(hoveredSlice.startAngle, baseHeight3D);
+            const b1 = pt(hoveredSlice.endAngle, baseHeight3D);
+            const t0 = pt(hoveredSlice.startAngle, hTotal);
+            const t1 = pt(hoveredSlice.endAngle, hTotal);
+            const bCenter = { x: cx, y: cy - baseHeight3D };
+            const tCenter = { x: cx, y: cy - hTotal };
             const wallStartPath = `M ${bCenter.x} ${bCenter.y} L ${b0.x} ${b0.y} L ${t0.x} ${t0.y} L ${tCenter.x} ${tCenter.y} Z`;
             const wallEndPath = `M ${bCenter.x} ${bCenter.y} L ${b1.x} ${b1.y} L ${t1.x} ${t1.y} L ${tCenter.x} ${tCenter.y} Z`;
 
-            // Paredes curvas frontais visíveis (cilindro 3D)
-            const frontArcs = getFrontArcSegments(s.startAngle, s.endAngle);
-
-            // Posição do texto de porcentagem na face superior (fatias frontais de 10% ficam bem abertas e legíveis!)
-            const labelPos = pt(s.midAngle, h + lift, s.frac <= 0.14 ? 0.68 : 0.56);
-
             return (
               <g
-                key={s.name}
-                className="cursor-pointer transition-all duration-200"
-                onMouseEnter={() => setHoveredName(s.name)}
                 style={{
-                  filter: isHovered ? `drop-shadow(0 0 12px ${s.shade.glow})` : 'none',
+                  filter: `drop-shadow(0 0 12px ${hoveredSlice.shade.glow})`,
                 }}
               >
-                {/* Paredes retas de corte lateral */}
-                <path d={wallStartPath} fill={s.shade.cutWall} opacity="0.96" />
-                <path d={wallEndPath} fill={s.shade.sideDark} opacity="0.96" />
-
-                {/* Parede cilíndrica frontal brilhante */}
-                {frontArcs.map(([fs, fe], arcIdx) => {
-                  const pB0 = pt(fs, lift);
-                  const pB1 = pt(fe, lift);
-                  const pT0 = pt(fs, h + lift);
-                  const pT1 = pt(fe, h + lift);
-                  const arcLarge = fe - fs > Math.PI ? 1 : 0;
-                  const sideD = [
-                    `M ${pT0.x} ${pT0.y}`,
-                    `A ${rx} ${ry} 0 ${arcLarge} 1 ${pT1.x} ${pT1.y}`,
-                    `L ${pB1.x} ${pB1.y}`,
-                    `A ${rx} ${ry} 0 ${arcLarge} 0 ${pB0.x} ${pB0.y}`,
-                    'Z',
-                  ].join(' ');
-                  return <path key={arcIdx} d={sideD} fill={`url(#pieSide-${s.idx})`} />;
-                })}
-
-                {/* Face Superior Glossy 3D */}
-                <path
-                  d={topPath}
-                  fill={`url(#pieTop-${s.idx})`}
-                  stroke="rgba(255,255,255,0.5)"
-                  strokeWidth={isHovered ? '1.6' : '0.9'}
-                />
-
-                {/* Porcentagem em destaque direto sobre a fatia 3D */}
-                <text
-                  x={labelPos.x}
-                  y={labelPos.y + 4.5}
-                  textAnchor="middle"
-                  fill="#FFFFFF"
-                  fontWeight="800"
-                  fontSize={s.frac <= 0.14 ? '12.5' : '16'}
-                  style={{
-                    fontFamily: 'inherit',
-                    textShadow: '0 2px 6px rgba(0,0,0,0.88)',
-                  }}
-                >
-                  {s.pct}%
-                </text>
+                {slices.length > 1 && (
+                  <>
+                    <path d={wallStartPath} fill={hoveredSlice.shade.cutWall} opacity="0.96" />
+                    <path d={wallEndPath} fill={hoveredSlice.shade.sideDark} opacity="0.96" />
+                  </>
+                )}
+                {renderSliceFrontWalls(hoveredSlice, baseHeight3D, hTotal)}
+                {renderSliceTopFace(hoveredSlice, lift, true)}
+                {renderSliceLabel(hoveredSlice, lift)}
               </g>
             );
-          })}
+          })()}
         </svg>
       </div>
 

@@ -21,7 +21,7 @@ const INSTRUCTOR_CARDS = [
     cargo: 'Diretor & Instrutor Responsável de APH',
     especialidade: 'Bombeiro Civil • Socorrista • Defesa Civil • Enfermagem',
     destaqueLider: true,
-    cardFrente: '/assets/card-cleverson-frente.png',
+    cardFrente: '/assets/card-cleverson-frente.jpg?v=2',
     cardVerso: '/assets/card-cleverson-verso.png',
   },
   {

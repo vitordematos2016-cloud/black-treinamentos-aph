@@ -48,6 +48,8 @@ import {
   User,
   ChevronUp,
   ChevronDown,
+  Eye,
+  Menu,
 } from 'lucide-react';
 import {
   BRAND_CONFIG,
@@ -96,11 +98,19 @@ import {
   validateStrongPassword,
   formatCpfInput,
   formatPhoneInput,
+  loadOnlineAttendanceMap,
+  ONLINE_PRESENCE_THRESHOLD_PCT,
+  loadLivePresenceMap,
+  touchLivePresence,
+  getPresenceStatusInfo,
+  resolveStudentPresenceId,
+  subscribeLivePresence,
 } from '../services/lmsContentService';
 import {
   saveFileToVault,
   loadFileUrlFromVault,
   deleteFileFromVault,
+  getUploadedFileRemoteUrl,
 } from '../services/localFileVault';
 
 const SPARKLINE_MATRICULAS = [
@@ -172,6 +182,21 @@ const CLASS_SATURDAYS = [
   { iso: '2027-10-16', label: '16/10/2027 — Simulação Realística Final 200h (Mód. 11)' },
 ];
 
+const getActiveWorkingSaturdayIso = () => {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const todayIso = `${yyyy}-${mm}-${dd}`;
+  // Durante o calendário oficial da Turma 2027, trava no sábado do dia/mês vigente
+  if (todayIso >= '2027-02-01' && todayIso <= '2027-10-31') {
+    const currentOrNext = CLASS_SATURDAYS.find((s) => s.iso >= todayIso);
+    return currentOrNext ? currentOrNext.iso : CLASS_SATURDAYS[CLASS_SATURDAYS.length - 1].iso;
+  }
+  // Referência operacional atual da turma: mês de Março (Mód. 03 • 13/03)
+  return '2027-03-13';
+};
+
 const CONFETTI_PARTICLES = [
   { tx: '-110px', ty: '-70px', rot: '-45deg', color: '#ED101C' },
   { tx: '-75px', ty: '-105px', rot: '35deg', color: '#FACC15' },
@@ -191,6 +216,8 @@ export default function AdminDashboard() {
   // 7 ABAS REAIS 100% FUNCIONAIS — ZERO BOTÃO MORTO!
   // 'inicio' | 'alunos' | 'conteudo' | 'presenca' | 'financeiro' | 'comunicados' | 'certificados' | 'perfil-admin'
   const [activeTab, setActiveTab] = useState('inicio');
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [mobileNoticeView, setMobileNoticeView] = useState('novo'); // 'novo' | 'mural'
   const [chartRange, setChartRange] = useState('6m'); // '6m' | '12m'
   const [financeSubTab, setFinanceSubTab] = useState('boletos'); // 'boletos' | 'despesas' | 'gateway'
   const [searchQuery, setSearchQuery] = useState('');
@@ -230,6 +257,7 @@ export default function AdminDashboard() {
   });
   const [editingStudent, setEditingStudent] = useState(null);
   const [dossierStudent, setDossierStudent] = useState(null);
+  const [dossierTab, setDossierTab] = useState('geral'); // 'geral' | 'seguranca'
   const [dossierPwdDraft, setDossierPwdDraft] = useState('');
   const [confirmRemoveStudentId, setConfirmRemoveStudentId] = useState(null);
   const [deleteTargetStudent, setDeleteTargetStudent] = useState(null);
@@ -259,11 +287,19 @@ export default function AdminDashboard() {
   const [adminReplyDrafts, setAdminReplyDrafts] = useState({});
   const [adminReplyTargets, setAdminReplyTargets] = useState({}); // { [aulaId]: { parentId, authorName } | null }
 
-  // Chamada Presencial
-  const [selectedSaturday, setSelectedSaturday] = useState('2027-03-13');
-  const [presencaSubTab, setPresencaSubTab] = useState('chamada'); // 'chamada' | 'atestados' | 'quadro'
+  // Chamada Presencial (trava automática no dia/mês atual; destravamento opcional para consulta)
+  const activeWorkingIso = useMemo(() => getActiveWorkingSaturdayIso(), []);
+  const [selectedSaturday, setSelectedSaturday] = useState(() => getActiveWorkingSaturdayIso());
+  const [isPeriodUnlocked, setIsPeriodUnlocked] = useState(false);
+  const [presencaSubTab, setPresencaSubTab] = useState('chamada'); // 'chamada' | 'online' | 'atestados' | 'quadro'
   const [attendanceFilter, setAttendanceFilter] = useState('todos'); // 'todos' | 'presente' | 'justificada' | 'falta'
   const [attendanceSearch, setAttendanceSearch] = useState('');
+  const [onlineAttendanceMap, setOnlineAttendanceMap] = useState(() => loadOnlineAttendanceMap());
+  const [livePresenceMap, setLivePresenceMap] = useState(() => loadLivePresenceMap());
+  const [presenceClock, setPresenceClock] = useState(() => Date.now());
+  const [onlineModuleFilter, setOnlineModuleFilter] = useState('todos');
+  const [onlineSearch, setOnlineSearch] = useState('');
+  const [expandedOnlineStudentId, setExpandedOnlineStudentId] = useState(null);
   const [justificationFilter, setJustificationFilter] = useState('todas'); // 'todas' | 'pendentes' | 'aprovadas' | 'recusadas'
   const [previewAttachment, setPreviewAttachment] = useState(null);
   const [receiptModalParcela, setReceiptModalParcela] = useState(null);
@@ -296,6 +332,9 @@ export default function AdminDashboard() {
     periodEnd: '16/10/2027',
     issueDate: '18 de Outubro de 2027.',
   });
+  const [certSubTab, setCertSubTab] = useState('solicitacoes'); // 'solicitacoes' | 'emissor'
+  const [certFilter, setCertFilter] = useState('todas'); // 'todas' | 'pending' | 'approved' | 'rejected'
+  const [previewCertReq, setPreviewCertReq] = useState(null);
   const [editingCertReq, setEditingCertReq] = useState(null);
 
   const showToast = (message, tone = 'success') => setToast({ message, tone });
@@ -313,7 +352,14 @@ export default function AdminDashboard() {
       setChatNotifications(loadChatNotifications());
       setReadAdminChatIds(loadReadChatNotifIds('admin-cleve'));
     }
-  }, [activeTab, studioSubTab, selectedModIdx]);
+    if (activeTab === 'presenca') {
+      // Sempre inicia consultando o dia/mês atual com demais meses travados
+      setIsPeriodUnlocked(false);
+      setSelectedSaturday(activeWorkingIso);
+      setAttendanceDirty(false);
+      setOnlineAttendanceMap(loadOnlineAttendanceMap());
+    }
+  }, [activeTab, studioSubTab, selectedModIdx, activeWorkingIso]);
 
   // Recarrega parcelas ao trocar o aluno selecionado no Financeiro
   useEffect(() => {
@@ -332,6 +378,7 @@ export default function AdminDashboard() {
       setAnnouncements(loadAnnouncements());
       setModules200h(loadCourseModules200h());
       setStudents(loadAdminStudents());
+      setOnlineAttendanceMap(loadOnlineAttendanceMap());
     };
     window.addEventListener('focus', syncAll);
     window.addEventListener('storage', syncAll);
@@ -340,6 +387,49 @@ export default function AdminDashboard() {
       window.removeEventListener('storage', syncAll);
     };
   }, [selectedFinanceStudentId]);
+
+  // Heartbeat de Presença do Professor + Escuta em tempo real dos Alunos Online/Offline
+  useEffect(() => {
+    const unsub = subscribeLivePresence((nextMap) => {
+      setLivePresenceMap(nextMap);
+      setPresenceClock(Date.now());
+    });
+    const clockTimer = window.setInterval(() => setPresenceClock(Date.now()), 15000);
+
+    const pingProf = (active = true) => {
+      const next = touchLivePresence({
+        userId: 'admin-cleve',
+        role: 'admin',
+        name: adminProfile?.nome || 'Cleverson Black',
+        active,
+        activity: `Painel Admin (${activeTab})`,
+      });
+      setLivePresenceMap(next);
+    };
+
+    pingProf(document.visibilityState !== 'hidden');
+    const hb = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        pingProf(true);
+      }
+    }, 12000);
+
+    const onVisibility = () => pingProf(document.visibilityState !== 'hidden');
+    const onUnload = () => pingProf(false);
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
+
+    return () => {
+      unsub();
+      window.clearInterval(clockTimer);
+      window.clearInterval(hb);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, [adminProfile?.nome, activeTab]);
 
   // Contadores Reais de Pendências
   const pendingCertRequests = useMemo(
@@ -685,6 +775,7 @@ export default function AdminDashboard() {
     const fileId = `mat-pdf-${activeMod.modulo}-${Date.now()}`;
     try {
       await saveFileToVault(fileId, file);
+      const remoteUrl = getUploadedFileRemoteUrl(fileId);
       const titleClean =
         newMaterial.titulo.trim() || file.name.replace(/\.[^/.]+$/, '');
       const next = modules200h.map((m, idx) => {
@@ -698,7 +789,7 @@ export default function AdminDashboard() {
               titulo: titleClean,
               tipo: file.name.toLowerCase().endsWith('.pdf') ? 'APOSTILA PDF' : 'MATERIAL',
               tamanho: sizeLabel,
-              arquivoUrl: '',
+              arquivoUrl: remoteUrl || '',
               arquivoFileId: fileId,
               arquivoNome: file.name,
               arquivoTipo: file.type || 'application/pdf',
@@ -865,7 +956,39 @@ export default function AdminDashboard() {
     showToast(`Planilha de frequência (${students.length} alunos) exportada ✓`);
   };
 
+  const isSaturdayLocked = (iso) => !isPeriodUnlocked && iso !== activeWorkingIso;
+
+  const handleSelectSaturday = (iso) => {
+    if (isSaturdayLocked(iso)) {
+      const statusText = iso < activeWorkingIso ? 'já passou' : 'ainda não chegou';
+      showToast(
+        `Módulo travado (${statusText}). Clique em "Destravar" ao lado se precisar consultar outro mês.`,
+        'info'
+      );
+      return false;
+    }
+    setSelectedSaturday(iso);
+    setAttendanceDirty(false);
+    return true;
+  };
+
+  const handleTogglePeriodUnlock = () => {
+    if (isPeriodUnlocked) {
+      setIsPeriodUnlocked(false);
+      setSelectedSaturday(activeWorkingIso);
+      setAttendanceDirty(false);
+      showToast('Trava reativada — de volta ao dia/mês atual de trabalho.', 'info');
+    } else {
+      setIsPeriodUnlocked(true);
+      showToast('Outros meses destravados temporariamente para consulta.', 'info');
+    }
+  };
+
   const handleSetAttendance = (studentId, status) => {
+    if (isSaturdayLocked(selectedSaturday)) {
+      showToast('Este dia está travado. Destrave para realizar alterações.', 'info');
+      return;
+    }
     const next = {
       ...attendanceMap,
       [selectedSaturday]: {
@@ -878,6 +1001,10 @@ export default function AdminDashboard() {
   };
 
   const handleMarkAllPresent = () => {
+    if (isSaturdayLocked(selectedSaturday)) {
+      showToast('Este dia está travado. Destrave para realizar alterações.', 'info');
+      return;
+    }
     const dayMap = {};
     students.forEach((s) => {
       dayMap[s.id] = 'presente';
@@ -889,6 +1016,10 @@ export default function AdminDashboard() {
   };
 
   const handleConfirmAttendance = () => {
+    if (isSaturdayLocked(selectedSaturday)) {
+      showToast('Este dia está travado. Destrave para confirmar alterações.', 'info');
+      return;
+    }
     // Garante que todos os alunos da turma fiquem registrados neste sábado
     const dayMap = {};
     students.forEach((s) => {
@@ -1382,9 +1513,11 @@ export default function AdminDashboard() {
     const matchesStatus =
       studentStatusFilter === 'todos'
         ? true
-        : studentStatusFilter === 'aptos'
-          ? (s.progressoPct || 0) >= 100 && (s.frequenciaPct || 0) >= 75
-          : s.statusFinanceiro === studentStatusFilter;
+        : studentStatusFilter === 'online'
+          ? getPresenceStatusInfo(s.id, livePresenceMap, presenceClock).online
+          : studentStatusFilter === 'aptos'
+            ? (s.progressoPct || 0) >= 100 && (s.frequenciaPct || 0) >= 75
+            : s.statusFinanceiro === studentStatusFilter;
     return matchesSearch && matchesStatus;
   });
 
@@ -1393,6 +1526,9 @@ export default function AdminDashboard() {
   const studentsPendentesCount = students.length - studentsEmDiaCount;
   const studentsAptosCount = students.filter(
     (s) => (s.progressoPct || 0) >= 100 && (s.frequenciaPct || 0) >= 75
+  ).length;
+  const studentsOnlineCount = students.filter(
+    (s) => getPresenceStatusInfo(s.id, livePresenceMap, presenceClock).online
   ).length;
 
   const handleExportStudentsCsv = () => {
@@ -1614,9 +1750,9 @@ export default function AdminDashboard() {
       )}
 
       {/* =====================================================================
-          SIDEBAR ESQUERDA PREMIUM — TUDO AGRUPADO NO TOPO E FIXO NA ROLAGEM!
+          SIDEBAR ESQUERDA PREMIUM (DESKTOP >= LG) — NO MOBILE USA HEADER + BOTTOM APP BAR!
       ===================================================================== */}
-      <aside className="w-full lg:w-[278px] lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto bg-gradient-to-b from-[#0D0E14] to-[#08090D] border-b lg:border-b-0 lg:border-r border-white/10 flex flex-col justify-start shrink-0">
+      <aside className="hidden lg:flex w-full lg:w-[278px] lg:sticky lg:top-0 lg:h-screen lg:overflow-y-auto bg-gradient-to-b from-[#0D0E14] to-[#08090D] border-r border-white/10 flex-col justify-start shrink-0">
         {/* LOGO BLACK HD — CENTRALIZADA NO MOBILE, TABLET E DESKTOP! */}
         <div className="px-4 sm:px-5 pt-4 sm:pt-5 pb-3.5 sm:pb-4 border-b border-white/10 flex items-center justify-center lg:flex-col lg:items-center lg:text-center relative overflow-hidden shrink-0">
           <div className="pointer-events-none absolute -top-12 left-1/2 -translate-x-1/2 w-52 h-32 rounded-full bg-[#ED101C]/14 blur-2xl" />
@@ -1749,42 +1885,61 @@ export default function AdminDashboard() {
       </aside>
 
       {/* =====================================================================
-          ÁREA PRINCIPAL — ESPAÇOSA, CENTRALIZADA E COM CONTRASTE PREMIUM
+          ÁREA PRINCIPAL — ESPAÇOSA NO DESKTOP, FLUIDA E LIMPA NO MOBILE
       ===================================================================== */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* TOPBAR EXECUTIVA */}
-        <header className="bg-[#0B0C11]/92 backdrop-blur-xl border-b border-white/10 px-4 sm:px-8 lg:px-10 py-3.5 sm:py-4 flex items-center justify-between gap-3 sticky top-0 z-30">
-          <div className="min-w-0">
-            <h1 className="font-display font-extrabold text-base sm:text-2xl text-white tracking-tight truncate">
-              {activeTab === 'inicio'
-                ? 'Painel de Controle — Visão Geral'
-                : activeTab === 'alunos'
-                ? 'Alunos e Matrículas (APH 200h)'
-                : activeTab === 'conteudo'
-                ? 'Estúdio de Aulas e Apostilas (11 Módulos • 200h)'
-                : activeTab === 'presenca'
-                ? 'Presença Presencial e Atestados'
-                : activeTab === 'financeiro'
-                ? 'Financeiro, Boletos (10x) e Despesas'
-                : activeTab === 'comunicados'
-                ? 'Comunicados Oficiais da Turma'
-                : activeTab === 'perfil-admin'
-                ? 'Configurações do Administrador'
-                : 'Autorização e Emissão de Certificados (200h)'}
-            </h1>
-            <p className="text-xs text-white/70 font-medium hidden sm:block mt-0.5 truncate">
-              {BRAND_CONFIG.corporateName} • CNPJ {BRAND_CONFIG.cnpj} • {BRAND_CONFIG.cityState}
-            </p>
+        {/* TOPBAR EXECUTIVA (ÚNICA NO MOBILE: LOGO COMPACTA + TÍTULO + ATALHOS) */}
+        <header className="bg-[#0B0C11]/95 backdrop-blur-xl border-b border-white/10 px-3 sm:px-8 lg:px-10 py-2.5 sm:py-4 flex items-center justify-between gap-2.5 sticky top-0 z-30">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('inicio');
+                setMobileMoreOpen(false);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="lg:hidden shrink-0 focus:outline-none"
+              aria-label="Ir para Visão Geral"
+            >
+              <img
+                src="/assets/logo-header-sharp.png"
+                alt="BLACK APH"
+                className="w-[82px] h-auto object-contain"
+              />
+            </button>
+            <div className="min-w-0 border-l border-white/10 pl-2.5 lg:border-l-0 lg:pl-0">
+              <h1 className="font-display font-extrabold text-[13.5px] sm:text-2xl text-white tracking-tight truncate">
+                {activeTab === 'inicio'
+                  ? 'Visão Geral'
+                  : activeTab === 'alunos'
+                  ? 'Alunos e Matrículas'
+                  : activeTab === 'conteudo'
+                  ? 'Aulas e PDFs (200h)'
+                  : activeTab === 'presenca'
+                  ? 'Presença e Atestados'
+                  : activeTab === 'financeiro'
+                  ? 'Financeiro e Boletos'
+                  : activeTab === 'comunicados'
+                  ? 'Comunicados'
+                  : activeTab === 'perfil-admin'
+                  ? 'Perfil do Diretor'
+                  : 'Certificados (200h)'}
+              </h1>
+              <p className="text-xs text-white/70 font-medium hidden sm:block mt-0.5 truncate">
+                {BRAND_CONFIG.corporateName} • CNPJ {BRAND_CONFIG.cnpj} • {BRAND_CONFIG.cityState}
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {totalPendingAlerts > 0 && (
               <button
                 type="button"
                 onClick={() =>
                   setActiveTab(pendingCertRequests.length > 0 ? 'certificados' : 'presenca')
                 }
-                className="relative px-2.5 sm:px-3.5 py-2 rounded-xl bg-[#1E080C] hover:bg-[#ED101C] border border-[#ED101C]/65 text-white text-xs font-bold inline-flex items-center gap-1.5 sm:gap-2 transition-all hover:-translate-y-0.5"
+                className="relative px-2 sm:px-3.5 py-2 rounded-xl bg-[#1E080C] hover:bg-[#ED101C] border border-[#ED101C]/65 text-white text-xs font-bold inline-flex items-center gap-1.5 sm:gap-2 transition-all hover:-translate-y-0.5"
+                title="Pendências aguardando aprovação"
               >
                 <Bell className="w-4 h-4 text-[#FF6B74] shrink-0" />
                 <span className="sm:hidden">{totalPendingAlerts}</span>
@@ -1796,11 +1951,11 @@ export default function AdminDashboard() {
             <button
               type="button"
               onClick={() => setActiveTab('comunicados')}
-              className="px-2.5 sm:px-3.5 py-2 sm:py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/25 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all hover:-translate-y-0.5"
+              className="hidden sm:inline-flex px-3.5 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/15 hover:border-white/25 text-white text-xs font-bold items-center gap-1.5 transition-all hover:-translate-y-0.5"
               title="Enviar Aviso"
             >
               <Megaphone className="w-3.5 h-3.5 text-[#FF5A65]" />
-              <span className="hidden sm:inline">Enviar Aviso</span>
+              <span>Enviar Aviso</span>
             </button>
             <button
               type="button"
@@ -1808,26 +1963,37 @@ export default function AdminDashboard() {
                 setActiveTab('alunos');
                 setShowNewStudentForm(true);
               }}
-              className="cta-btn-shimmer px-3 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-gradient-to-r from-[#ED101C] to-[#C80B15] hover:brightness-110 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-[0_6px_22px_rgba(237,16,28,0.4)] transition-all hover:-translate-y-0.5"
+              className="cta-btn-shimmer px-2.5 sm:px-4 py-2 sm:py-2.5 rounded-xl bg-gradient-to-r from-[#ED101C] to-[#C80B15] hover:brightness-110 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-[0_6px_22px_rgba(237,16,28,0.4)] transition-all hover:-translate-y-0.5"
               title="Nova Matrícula"
             >
               <Plus className="w-4 h-4" />
               <span className="hidden sm:inline">Nova Matrícula</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('perfil-admin');
+                setMobileMoreOpen(false);
+              }}
+              className="lg:hidden p-2 rounded-xl bg-white/[0.06] border border-white/15 text-white/85"
+              aria-label="Perfil do Administrador"
+            >
+              <Settings className="w-4 h-4 text-[#FF5A65]" />
             </button>
           </div>
         </header>
 
         <main
           key={activeTab}
-          className="admin-tab-enter flex-1 w-full max-w-[1480px] mx-auto px-4 sm:px-8 lg:px-10 py-5 sm:py-8 space-y-6"
+          className="admin-tab-enter flex-1 w-full max-w-[1480px] mx-auto px-3 sm:px-8 lg:px-10 py-4 sm:py-8 space-y-4 sm:space-y-6"
         >
           {/* =================================================================
               ABA 1: VISÃO GERAL — 4 CARDS NEON COM DISPARO DE RAIO NO HOVER + GRÁFICOS!
           ================================================================= */}
           {activeTab === 'inicio' && (
             <div className="space-y-6">
-              {/* LINHA 1: 4 CARDS COLORIDOS (RAIO DE LUZ DISPARA PARA CIMA AO PASSAR O MOUSE OU CLICAR!) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+              {/* LINHA 1: 4 CARDS COLORIDOS (2x2 LIMPO NO MOBILE + SPARKLINE NO DESKTOP!) */}
+              <div className="grid grid-cols-2 xl:grid-cols-4 gap-2.5 sm:gap-4">
                 {/* Card 1: Vermelho — Matrículas */}
                 <div
                   onClick={() => {
@@ -1838,24 +2004,26 @@ export default function AdminDashboard() {
                   onMouseLeave={() => setHoveredKpi(null)}
                   role="button"
                   tabIndex={0}
-                  className="group cursor-pointer rounded-2xl bg-gradient-to-br from-[#2E0B10] via-[#16121A] to-[#11131B] border border-[#ED101C]/50 hover:border-[#FF3B47] hover:shadow-[0_10px_32px_rgba(237,16,28,0.28)] p-4 sm:p-5 flex items-center justify-between gap-2 transition-all duration-300 hover:-translate-y-1 shadow-lg"
+                  className="group cursor-pointer rounded-2xl bg-gradient-to-br from-[#2E0B10] via-[#16121A] to-[#11131B] border border-[#ED101C]/50 hover:border-[#FF3B47] hover:shadow-[0_10px_32px_rgba(237,16,28,0.28)] p-3.5 sm:p-5 flex items-center justify-between gap-2 transition-all duration-300 hover:-translate-y-1 shadow-lg"
                 >
                   <div className="min-w-0">
-                    <span className="text-xs font-semibold text-white/75 block">
+                    <span className="text-[11px] sm:text-xs font-semibold text-white/75 block truncate">
                       Matrículas (APH 200h)
                     </span>
-                    <strong className="font-display font-extrabold text-3xl text-white mt-1 block tabular-nums">
+                    <strong className="font-display font-extrabold text-2xl sm:text-3xl text-white mt-1 block tabular-nums">
                       {students.length + 42}
                     </strong>
-                    <span className="text-xs font-bold text-emerald-400 mt-1 block">
+                    <span className="text-[10.5px] sm:text-xs font-bold text-emerald-400 mt-1 block truncate">
                       ▲ +18% este mês
                     </span>
                   </div>
-                  <KpiSparklineChart
-                    data={dynamicSparkMatriculas}
-                    idSuffix="red"
-                    isActive={hoveredKpi === 'red'}
-                  />
+                  <div className="hidden sm:block shrink-0">
+                    <KpiSparklineChart
+                      data={dynamicSparkMatriculas}
+                      idSuffix="red"
+                      isActive={hoveredKpi === 'red'}
+                    />
+                  </div>
                 </div>
 
                 {/* Card 2: Azul — Alunos Ativos */}
@@ -1868,24 +2036,26 @@ export default function AdminDashboard() {
                   onMouseLeave={() => setHoveredKpi(null)}
                   role="button"
                   tabIndex={0}
-                  className="group cursor-pointer rounded-2xl bg-gradient-to-br from-[#0B2042] via-[#111726] to-[#11131B] border border-blue-500/50 hover:border-sky-400 hover:shadow-[0_10px_32px_rgba(56,189,248,0.25)] p-4 sm:p-5 flex items-center justify-between gap-2 transition-all duration-300 hover:-translate-y-1 shadow-lg"
+                  className="group cursor-pointer rounded-2xl bg-gradient-to-br from-[#0B2042] via-[#111726] to-[#11131B] border border-blue-500/50 hover:border-sky-400 hover:shadow-[0_10px_32px_rgba(56,189,248,0.25)] p-3.5 sm:p-5 flex items-center justify-between gap-2 transition-all duration-300 hover:-translate-y-1 shadow-lg"
                 >
                   <div className="min-w-0">
-                    <span className="text-xs font-semibold text-white/75 block">
-                      Alunos Ativos (Turma)
+                    <span className="text-[11px] sm:text-xs font-semibold text-white/75 block truncate">
+                      Alunos Ativos
                     </span>
-                    <strong className="font-display font-extrabold text-3xl text-white mt-1 block tabular-nums">
+                    <strong className="font-display font-extrabold text-2xl sm:text-3xl text-white mt-1 block tabular-nums">
                       {students.length + 50}
                     </strong>
-                    <span className="text-xs font-bold text-sky-300 mt-1 block">
+                    <span className="text-[10.5px] sm:text-xs font-bold text-sky-300 mt-1 block truncate">
                       Turma 13/02/2027
                     </span>
                   </div>
-                  <KpiSparklineChart
-                    data={dynamicSparkAlunos}
-                    idSuffix="blue"
-                    isActive={hoveredKpi === 'blue'}
-                  />
+                  <div className="hidden sm:block shrink-0">
+                    <KpiSparklineChart
+                      data={dynamicSparkAlunos}
+                      idSuffix="blue"
+                      isActive={hoveredKpi === 'blue'}
+                    />
+                  </div>
                 </div>
 
                 {/* Card 3: Verde — Frequência Média Presencial */}
@@ -1898,25 +2068,27 @@ export default function AdminDashboard() {
                   onMouseLeave={() => setHoveredKpi(null)}
                   role="button"
                   tabIndex={0}
-                  className="group cursor-pointer rounded-2xl bg-gradient-to-br from-[#092C20] via-[#101B1D] to-[#11131B] border border-emerald-500/50 hover:border-emerald-400 hover:shadow-[0_10px_32px_rgba(34,255,102,0.22)] p-4 sm:p-5 flex items-center justify-between gap-2 transition-all duration-300 hover:-translate-y-1 shadow-lg"
+                  className="group cursor-pointer rounded-2xl bg-gradient-to-br from-[#092C20] via-[#101B1D] to-[#11131B] border border-emerald-500/50 hover:border-emerald-400 hover:shadow-[0_10px_32px_rgba(34,255,102,0.22)] p-3.5 sm:p-5 flex items-center justify-between gap-2 transition-all duration-300 hover:-translate-y-1 shadow-lg"
                 >
                   <div className="min-w-0">
-                    <span className="text-xs font-semibold text-white/75 block">
+                    <span className="text-[11px] sm:text-xs font-semibold text-white/75 block truncate">
                       Frequência Média
                     </span>
-                    <strong className="font-display font-extrabold text-3xl text-white mt-1 block tabular-nums">
+                    <strong className="font-display font-extrabold text-2xl sm:text-3xl text-white mt-1 block tabular-nums">
                       {avgFrequency}%
                     </strong>
-                    <span className="text-xs font-bold text-emerald-400 mt-1 block">
+                    <span className="text-[10.5px] sm:text-xs font-bold text-emerald-400 mt-1 block truncate">
                       Mínimo exigido: 75%
                     </span>
                   </div>
-                  <KpiSparklineChart
-                    data={dynamicSparkFreq}
-                    unit="%"
-                    idSuffix="green"
-                    isActive={hoveredKpi === 'green'}
-                  />
+                  <div className="hidden sm:block shrink-0">
+                    <KpiSparklineChart
+                      data={dynamicSparkFreq}
+                      unit="%"
+                      idSuffix="green"
+                      isActive={hoveredKpi === 'green'}
+                    />
+                  </div>
                 </div>
 
                 {/* Card 4: Roxo — Certificados 200h */}
@@ -1929,42 +2101,44 @@ export default function AdminDashboard() {
                   onMouseLeave={() => setHoveredKpi(null)}
                   role="button"
                   tabIndex={0}
-                  className="group cursor-pointer rounded-2xl bg-gradient-to-br from-[#2B1247] via-[#181427] to-[#11131B] border border-purple-500/50 hover:border-purple-400 hover:shadow-[0_10px_32px_rgba(192,132,252,0.25)] p-4 sm:p-5 flex items-center justify-between gap-2 transition-all duration-300 hover:-translate-y-1 shadow-lg"
+                  className="group cursor-pointer rounded-2xl bg-gradient-to-br from-[#2B1247] via-[#181427] to-[#11131B] border border-purple-500/50 hover:border-purple-400 hover:shadow-[0_10px_32px_rgba(192,132,252,0.25)] p-3.5 sm:p-5 flex items-center justify-between gap-2 transition-all duration-300 hover:-translate-y-1 shadow-lg"
                 >
                   <div className="min-w-0">
-                    <span className="text-xs font-semibold text-white/75 block">
+                    <span className="text-[11px] sm:text-xs font-semibold text-white/75 block truncate">
                       Certificados (200h)
                     </span>
-                    <strong className="font-display font-extrabold text-3xl text-white mt-1 block tabular-nums">
+                    <strong className="font-display font-extrabold text-2xl sm:text-3xl text-white mt-1 block tabular-nums">
                       {approvedCertCount}
                     </strong>
                     <span
-                      className={`text-xs font-bold mt-1 block ${
+                      className={`text-[10.5px] sm:text-xs font-bold mt-1 block truncate ${
                         pendingCertRequests.length > 0 ? 'text-amber-300' : 'text-purple-300'
                       }`}
                     >
                       {pendingCertRequests.length > 0
-                        ? `${pendingCertRequests.length} aguardando aprovação`
+                        ? `${pendingCertRequests.length} pendente(s)`
                         : 'Todos conferidos ✓'}
                     </span>
                   </div>
-                  <KpiSparklineChart
-                    data={dynamicSparkCerts}
-                    idSuffix="purple"
-                    isActive={hoveredKpi === 'purple'}
-                  />
+                  <div className="hidden sm:block shrink-0">
+                    <KpiSparklineChart
+                      data={dynamicSparkCerts}
+                      idSuffix="purple"
+                      isActive={hoveredKpi === 'purple'}
+                    />
+                  </div>
                 </div>
               </div>
 
               {/* LINHA 2: GRÁFICOS REAIS INTERATIVOS (FATURAMENTO x LUCRO + QUEIJO 3D) */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                <div className="lg:col-span-7 admin-glass-card rounded-3xl p-5 sm:p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5">
+                <div className="lg:col-span-7 admin-glass-card rounded-2xl sm:rounded-3xl p-4 sm:p-6 space-y-3.5 sm:space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
                     <div>
-                      <h2 className="font-display font-extrabold text-base sm:text-lg text-white">
+                      <h2 className="font-display font-extrabold text-sm sm:text-lg text-white">
                         Faturamento × Lucro Líquido (APH 200h)
                       </h2>
-                      <p className="text-xs text-white/60">
+                      <p className="hidden sm:block text-xs text-white/60">
                         Passe o mouse sobre os meses para ver receita, despesas e lucro exatos.
                       </p>
                     </div>
@@ -2016,7 +2190,7 @@ export default function AdminDashboard() {
                   </div>
                 </div>
 
-                <div className="lg:col-span-5 admin-glass-card rounded-3xl p-5 sm:p-6 flex flex-col justify-between space-y-4 overflow-hidden min-w-0">
+                <div className="lg:col-span-5 admin-glass-card rounded-2xl sm:rounded-3xl p-4 sm:p-6 flex flex-col justify-between space-y-4 overflow-hidden min-w-0">
                   <div>
                     <h2 className="font-display font-extrabold text-base sm:text-lg text-white">
                       Situação Financeira — Turma APH 200h
@@ -2331,8 +2505,8 @@ export default function AdminDashboard() {
           ================================================================= */}
           {activeTab === 'alunos' && (
             <div className="space-y-5">
-              {/* 4 KPIs Executivos na Identidade BLACK (Sobriedade Dark + Vermelho Emergência) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {/* 4 KPIs Executivos na Identidade BLACK (2x2 compacto no mobile!) */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
                 {[
                   {
                     label: 'Total Matriculados',
@@ -2435,9 +2609,10 @@ export default function AdminDashboard() {
                       className="w-full bg-[#090B10] border border-white/15 focus:border-[#ED101C] rounded-xl pl-10 pr-4 py-2 text-xs sm:text-sm text-white placeholder:text-white/40 focus:outline-none transition-colors"
                     />
                   </div>
-                  <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 bg-[#090B10] border border-white/10 p-1 rounded-xl">
+                  <div className="flex items-center gap-1 bg-[#090B10] border border-white/10 p-1 rounded-xl overflow-x-auto no-scrollbar sm:inline-flex">
                     {[
                       { id: 'todos', label: `Todos (${students.length})` },
+                      { id: 'online', label: `Online (${studentsOnlineCount})` },
                       { id: 'Em dia', label: `Em dia (${studentsEmDiaCount})` },
                       { id: 'Pendente', label: `Pendentes (${studentsPendentesCount})` },
                       { id: 'aptos', label: `Aptos 200h (${studentsAptosCount})` },
@@ -2446,7 +2621,7 @@ export default function AdminDashboard() {
                         key={f.id}
                         type="button"
                         onClick={() => setStudentStatusFilter(f.id)}
-                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-center whitespace-nowrap ${
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all text-center whitespace-nowrap shrink-0 ${
                           studentStatusFilter === f.id
                             ? 'bg-[#ED101C] text-white shadow-red-glow-sm'
                             : 'text-white/65 hover:text-white'
@@ -2458,11 +2633,11 @@ export default function AdminDashboard() {
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={handleExportStudentsCsv}
-                    className="px-3.5 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-bold text-white/85 hover:text-white inline-flex items-center gap-1.5 transition-colors"
+                    className="justify-center px-3.5 py-2.5 sm:py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/15 text-xs font-bold text-white/85 hover:text-white inline-flex items-center gap-1.5 transition-colors"
                     title="Baixar lista da turma filtrada em CSV / Excel"
                   >
                     <Download className="w-3.5 h-3.5 text-[#FF5A65]" />
@@ -2471,10 +2646,13 @@ export default function AdminDashboard() {
                   <button
                     type="button"
                     onClick={() => setShowNewStudentForm((v) => !v)}
-                    className="cta-btn-shimmer px-4 py-2 rounded-xl bg-gradient-to-r from-[#ED101C] to-[#C80B15] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-1.5 shadow-[0_6px_22px_rgba(237,16,28,0.38)] hover:-translate-y-0.5 transition-all"
+                    className="cta-btn-shimmer justify-center px-3.5 sm:px-4 py-2.5 sm:py-2 rounded-xl bg-gradient-to-r from-[#ED101C] to-[#C80B15] text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-1.5 shadow-[0_6px_22px_rgba(237,16,28,0.38)] hover:-translate-y-0.5 transition-all whitespace-nowrap"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>{showNewStudentForm ? 'Fechar Cadastro' : 'Matricular Novo Aluno'}</span>
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span className="sm:hidden">{showNewStudentForm ? 'Fechar' : 'Novo Aluno'}</span>
+                    <span className="hidden sm:inline">
+                      {showNewStudentForm ? 'Fechar Cadastro' : 'Matricular Novo Aluno'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -2618,9 +2796,11 @@ export default function AdminDashboard() {
                       const isApto = (s.progressoPct || 0) >= 100 && (s.frequenciaPct || 0) >= 75;
                       const isPending = s.statusFinanceiro !== 'Em dia';
                       const modulosConcluidosEst = Math.round(((s.progressoPct || 0) / 100) * 11);
+                      const studentPresence = getPresenceStatusInfo(s.id, livePresenceMap, presenceClock);
 
                       const openDossier = () => {
                         setDossierStudent(s);
+                        setDossierTab('geral');
                         setDossierPwdDraft('');
                         setConfirmRemoveStudentId(null);
                       };
@@ -2630,36 +2810,33 @@ export default function AdminDashboard() {
                         setActiveTab('financeiro');
                         window.scrollTo({ top: 0, behavior: 'smooth' });
                       };
-                      const openDiploma = () => {
-                        setCertEditor((prev) => ({
-                          ...prev,
-                          studentName: s.nome,
-                          studentCpf: s.cpf,
-                        }));
-                        setActiveTab('certificados');
-                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                      };
 
                       return (
                         <div
                           key={s.id}
-                          className={`group border-l-4 transition-colors ${
+                          className={`group border-l-[3px] transition-colors ${
                             isPending
-                              ? 'border-l-[#ED101C] bg-[#180A0D]/70 hover:bg-[#220C11]/80'
-                              : 'border-l-[#ED101C]/75 hover:border-l-[#ED101C] hover:bg-white/[0.03]'
+                              ? 'border-l-[#ED101C] bg-[#160A0D]/75 hover:bg-[#1E0C10]/85'
+                              : 'border-l-[#ED101C]/65 hover:border-l-[#ED101C] hover:bg-white/[0.025]'
                           }`}
                         >
-                          {/* LAYOUT MOBILE DISCRETO E COMPACTO (< LG) — MESMA IDEIA HORIZONTAL DO DESKTOP */}
-                          <div className="lg:hidden px-3 py-2.5 space-y-2">
-                            {/* Linha 1: Avatar + Nome/CPF + Pílula Financeira */}
+                          {/* LAYOUT MOBILE LIMPO E ENXUTO (< LG) */}
+                          <div className="lg:hidden px-3 py-3 space-y-2.5">
+                            {/* Linha 1: Avatar + Nome + Status Acesso + Pílula Financeira */}
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-2.5 min-w-0">
                                 <button
                                   type="button"
                                   onClick={openDossier}
-                                  className="w-8 h-8 rounded-lg bg-gradient-to-br from-[#ED101C] to-[#7D060D] border border-[#FF7A83]/50 text-white text-[11px] font-display font-extrabold flex items-center justify-center shrink-0"
+                                  className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-[#ED101C] to-[#7D060D] border border-[#FF7A83]/50 text-white text-[11px] font-display font-extrabold flex items-center justify-center shrink-0"
                                 >
                                   {initials}
+                                  <span
+                                    className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#0A0B10] ${
+                                      studentPresence.online ? 'bg-emerald-400' : 'bg-zinc-500'
+                                    }`}
+                                    title={studentPresence.label}
+                                  />
                                 </button>
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5 min-w-0">
@@ -2671,13 +2848,16 @@ export default function AdminDashboard() {
                                       {s.nome}
                                     </button>
                                     {isApto && (
-                                      <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/45 text-emerald-300 text-[9px] font-bold shrink-0">
+                                      <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[9px] font-bold shrink-0">
                                         ★ 200h
                                       </span>
                                     )}
                                   </div>
-                                  <span className="text-[10px] font-mono text-white/55 block truncate">
-                                    {s.cpf} • {s.telefone}
+                                  <span className="text-[10.5px] font-mono text-white/50 block truncate">
+                                    {s.cpf} •{' '}
+                                    <span className={studentPresence.online ? 'text-emerald-300 font-semibold' : 'text-white/45'}>
+                                      {studentPresence.shortLabel}
+                                    </span>
                                   </span>
                                 </div>
                               </div>
@@ -2687,34 +2867,31 @@ export default function AdminDashboard() {
                                 onClick={openFinance}
                                 className={`px-2 py-1 rounded-lg border text-[10.5px] font-mono font-bold inline-flex items-center gap-1 shrink-0 ${
                                   isPending
-                                    ? 'bg-[#ED101C]/20 border-[#ED101C]/60 text-[#FF8C93]'
-                                    : 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
+                                    ? 'bg-[#ED101C]/20 border-[#ED101C]/55 text-[#FF8C93]'
+                                    : 'bg-emerald-500/12 border-emerald-500/30 text-emerald-300'
                                 }`}
                               >
                                 <span>
-                                  {s.parcelasPagas}/{s.parcelasTotal} •{' '}
-                                  {isPending ? 'Pend.' : 'Em dia'}
+                                  {s.parcelasPagas}/{s.parcelasTotal} • {isPending ? 'Pend.' : 'Em dia'}
                                 </span>
                               </button>
                             </div>
 
-                            {/* Linha 2: Progresso + Frequência + Ações discretas */}
-                            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-white/[0.06]">
-                              <div className="flex items-center gap-2 text-[10.5px] min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="font-mono font-bold text-white">
-                                    {s.progressoPct}%
-                                  </span>
-                                  <div className="w-10 h-1.5 rounded-full bg-white/10 overflow-hidden">
-                                    <div
-                                      className={`h-full rounded-full ${
-                                        s.progressoPct >= 100 ? 'bg-emerald-400' : 'bg-[#ED101C]'
-                                      }`}
-                                      style={{ width: `${Math.min(100, s.progressoPct || 0)}%` }}
-                                    />
-                                  </div>
+                            {/* Linha 2: Progresso + Frequência + Apenas 2 Ações Principais (Prontuário + WhatsApp) */}
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.06]">
+                              <div className="flex items-center gap-2 text-[11px] min-w-0">
+                                <span className="font-mono font-bold text-white">
+                                  {s.progressoPct}%
+                                </span>
+                                <div className="w-12 h-1.5 rounded-full bg-white/10 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full ${
+                                      s.progressoPct >= 100 ? 'bg-emerald-400' : 'bg-[#ED101C]'
+                                    }`}
+                                    style={{ width: `${Math.min(100, s.progressoPct || 0)}%` }}
+                                  />
                                 </div>
-                                <span className="text-white/30">•</span>
+                                <span className="text-white/25">•</span>
                                 <span
                                   className={`font-mono font-bold ${
                                     s.frequenciaPct >= 75 ? 'text-emerald-300' : 'text-amber-300'
@@ -2724,32 +2901,7 @@ export default function AdminDashboard() {
                                 </span>
                               </div>
 
-                              <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={openDossier}
-                                  className="px-2 py-1 rounded-md bg-white/[0.06] border border-white/12 text-white text-[10.5px] font-bold inline-flex items-center gap-1"
-                                  title="Abrir Prontuário"
-                                >
-                                  <User className="w-3 h-3 text-[#FF5A65]" />
-                                  <span>Ficha</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingStudent({ ...s })}
-                                  className="p-1.5 rounded-md bg-white/[0.05] border border-white/10 text-white/80"
-                                  title="Editar"
-                                >
-                                  <Edit3 className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={openDiploma}
-                                  className="p-1.5 rounded-md bg-amber-500/15 border border-amber-500/35 text-amber-300"
-                                  title="Diploma"
-                                >
-                                  <Award className="w-3 h-3" />
-                                </button>
+                              <div className="flex items-center gap-1.5 shrink-0">
                                 <a
                                   href={getStudentWhatsAppUrl(
                                     s.telefone,
@@ -2757,34 +2909,47 @@ export default function AdminDashboard() {
                                   )}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="p-1.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-300"
+                                  className="p-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/35 text-emerald-300"
                                   title={`Chamar ${s.nome} no WhatsApp (${s.telefone})`}
                                 >
-                                  <Phone className="w-3 h-3" />
+                                  <Phone className="w-3.5 h-3.5" />
                                 </a>
                                 <button
                                   type="button"
-                                  onClick={() => setDeleteTargetStudent(s)}
-                                  className="p-1.5 rounded-md bg-white/[0.04] border border-white/10 text-white/60 hover:text-[#FF5A65]"
-                                  title="Excluir aluno"
+                                  onClick={openDossier}
+                                  className="px-2.5 py-1.5 rounded-lg bg-white/[0.07] hover:bg-[#ED101C] border border-white/15 text-white text-[11px] font-bold inline-flex items-center gap-1.5"
                                 >
-                                  <Trash2 className="w-3 h-3" />
+                                  <User className="w-3.5 h-3.5 text-[#FF5A65]" />
+                                  <span>Prontuário</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setDeleteTargetStudent(s)}
+                                  className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-[#ED101C]/25 border border-white/10 hover:border-[#ED101C]/50 text-white/55 hover:text-[#FF6B74] transition-colors"
+                                  title={`Excluir matrícula de ${s.nome}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </div>
                           </div>
 
-                          {/* LAYOUT DESKTOP (>= LG) */}
+                          {/* LAYOUT DESKTOP LIMPO (>= LG) */}
                           <div className="hidden lg:grid lg:grid-cols-12 items-center gap-3 px-4 py-3.5">
                             {/* Coluna 1: Identificação BLACK */}
                             <div className="col-span-4 flex items-center gap-3 min-w-0">
                               <button
                                 type="button"
                                 onClick={openDossier}
-                                className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#ED101C] to-[#7D060D] border border-[#FF7A83]/50 text-white text-xs font-display font-extrabold flex items-center justify-center shrink-0 transition-transform group-hover:scale-105"
-                                title="Abrir Prontuário Completo"
+                                className="relative w-10 h-10 rounded-xl bg-gradient-to-br from-[#ED101C] to-[#7D060D] border border-[#FF7A83]/50 text-white text-xs font-display font-extrabold flex items-center justify-center shrink-0 transition-transform group-hover:scale-105"
+                                title={`Abrir Prontuário Completo • ${studentPresence.label}`}
                               >
                                 {initials}
+                                <span
+                                  className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-[#0A0B10] ${
+                                    studentPresence.online ? 'bg-emerald-400' : 'bg-zinc-500'
+                                  }`}
+                                />
                               </button>
                               <div className="min-w-0 flex-1">
                                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2805,10 +2970,22 @@ export default function AdminDashboard() {
                                     </span>
                                   ) : null}
                                 </div>
-                                <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-white/55 mt-0.5">
-                                  <span className="font-mono text-white/75">{s.cpf}</span>
-                                  <span>•</span>
-                                  <span>{s.telefone}</span>
+                                <div className="flex items-center gap-2 text-[11px] text-white/55 mt-0.5 truncate">
+                                  <span className="font-mono text-white/70 shrink-0">{s.cpf}</span>
+                                  <span className="text-white/25">•</span>
+                                  <span
+                                    className={`inline-flex items-center gap-1 truncate ${
+                                      studentPresence.online ? 'text-emerald-300 font-semibold' : 'text-white/45'
+                                    }`}
+                                    title={studentPresence.label}
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                        studentPresence.online ? 'bg-emerald-400 animate-pulse' : 'bg-white/30'
+                                      }`}
+                                    />
+                                    <span className="truncate">{studentPresence.label}</span>
+                                  </span>
                                 </div>
                               </div>
                             </div>
@@ -2863,33 +3040,8 @@ export default function AdminDashboard() {
                               </button>
                             </div>
 
-                            {/* Coluna 5: Ações (todas em 1 única linha) */}
-                            <div className="col-span-3 flex items-center justify-end gap-1.5 flex-nowrap">
-                              <button
-                                type="button"
-                                onClick={openDossier}
-                                className="px-2.5 py-1.5 rounded-lg bg-white/[0.06] hover:bg-[#ED101C] border border-white/12 hover:border-[#ED101C] text-white text-xs font-bold inline-flex items-center gap-1 transition-all shrink-0"
-                                title="Abrir Prontuário Completo e Redefinir Senha"
-                              >
-                                <User className="w-3.5 h-3.5 text-[#FF5A65] group-hover:text-white" />
-                                <span>Prontuário</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingStudent({ ...s })}
-                                className="p-1.5 rounded-lg bg-white/[0.05] hover:bg-white/15 border border-white/10 text-white/80 hover:text-white inline-flex items-center justify-center transition-all shrink-0"
-                                title="Editar Nome, CPF ou WhatsApp"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={openDiploma}
-                                className="p-1.5 rounded-lg bg-amber-500/15 hover:bg-[#ED101C] border border-amber-500/40 hover:border-[#ED101C] text-amber-300 hover:text-white inline-flex items-center justify-center transition-all shrink-0"
-                                title="Emitir ou Autorizar Diploma 200h"
-                              >
-                                <Award className="w-3.5 h-3.5" />
-                              </button>
+                            {/* Coluna 5: 3 Ações Limpas (WhatsApp + Prontuário + Excluir) */}
+                            <div className="col-span-3 flex items-center justify-end gap-1.5">
                               <a
                                 href={getStudentWhatsAppUrl(
                                   s.telefone,
@@ -2897,16 +3049,26 @@ export default function AdminDashboard() {
                                 )}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                className="p-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-600 border border-emerald-500/35 text-emerald-300 hover:text-white inline-flex items-center justify-center transition-all shrink-0"
+                                className="px-2.5 py-1.5 rounded-xl bg-emerald-500/12 hover:bg-emerald-600 border border-emerald-500/35 text-emerald-300 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all shrink-0"
                                 title={`Chamar ${s.nome} no WhatsApp (${s.telefone})`}
                               >
                                 <Phone className="w-3.5 h-3.5" />
+                                <span>WhatsApp</span>
                               </a>
                               <button
                                 type="button"
+                                onClick={openDossier}
+                                className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-[#ED101C] border border-white/15 hover:border-[#ED101C] text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all shrink-0"
+                                title="Abrir Prontuário Completo (Editar, Diploma, Senha)"
+                              >
+                                <User className="w-3.5 h-3.5 text-[#FF5A65] group-hover:text-white" />
+                                <span>Prontuário</span>
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => setDeleteTargetStudent(s)}
-                                className="p-1.5 rounded-lg bg-white/[0.04] hover:bg-[#ED101C] border border-white/10 hover:border-[#ED101C] text-white/60 hover:text-white inline-flex items-center justify-center transition-all shrink-0"
-                                title="Excluir matrícula do aluno"
+                                className="p-2 rounded-xl bg-white/[0.04] hover:bg-[#ED101C] border border-white/10 hover:border-[#ED101C] text-white/55 hover:text-white inline-flex items-center justify-center transition-all shrink-0"
+                                title={`Excluir matrícula de ${s.nome}`}
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -2936,9 +3098,64 @@ export default function AdminDashboard() {
             ).length;
 
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                {/* Coluna Esquerda STICKY dos 11 Módulos (sem espaço vazio ao rolar!) */}
-                <div className="lg:col-span-4 lg:sticky lg:top-6 admin-glass-card rounded-3xl border-t-2 border-t-[#ED101C] p-4 sm:p-5 space-y-3">
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
+                {/* SELETOR COMPACTO MOBILE DOS 11 MÓDULOS (evita rolar 11 cards no celular!) */}
+                <div className="lg:hidden admin-glass-card rounded-2xl p-3.5 border-t-2 border-t-[#ED101C] space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10.5px] font-mono font-bold uppercase tracking-wider text-[#FF5A65]">
+                      Módulo Ativo ({unlockedModulesCount}/11 liberados)
+                    </span>
+                    <span className="text-[10.5px] font-mono text-white/55">
+                      {totalLessonsCount} aulas
+                    </span>
+                  </div>
+                  <select
+                    value={selectedModIdx}
+                    onChange={(e) => {
+                      setSelectedModIdx(Number(e.target.value));
+                      setEditingLesson(null);
+                    }}
+                    className="w-full bg-[#090B10] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2.5 text-xs font-bold text-white focus:outline-none"
+                  >
+                    {modules200h.map((m, idx) => (
+                      <option key={m.id} value={idx}>
+                        {m.liberadoProfessor ? '🔓 ' : '🔒 '}
+                        Mód. {m.modulo} — {m.titulo} ({m.aulas.length} aulas)
+                      </option>
+                    ))}
+                  </select>
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    {modules200h.map((m, idx) => {
+                      const active = idx === selectedModIdx;
+                      const modUnread = unreadStudentChats.some((n) => n.moduloNumero === m.modulo);
+                      return (
+                        <button
+                          key={`mob-mod-${m.id}`}
+                          type="button"
+                          onClick={() => {
+                            setSelectedModIdx(idx);
+                            setEditingLesson(null);
+                          }}
+                          className={`relative px-2.5 py-1 rounded-lg border text-[11px] font-mono font-bold shrink-0 inline-flex items-center gap-1 ${
+                            active
+                              ? 'bg-[#ED101C] border-[#FF6B74] text-white'
+                              : m.liberadoProfessor
+                              ? 'bg-[#090B10] border-emerald-500/35 text-emerald-300'
+                              : 'bg-[#090B10] border-white/10 text-white/55'
+                          }`}
+                        >
+                          <span>M{m.modulo}</span>
+                          {modUnread && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-sky-400 animate-pulse" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Coluna Esquerda STICKY dos 11 Módulos (Desktop >= LG) */}
+                <div className="hidden lg:block lg:col-span-4 lg:sticky lg:top-6 admin-glass-card rounded-3xl border-t-2 border-t-[#ED101C] p-4 sm:p-5 space-y-3">
                   <div className="space-y-2 pb-3 border-b border-white/10">
                     <div className="flex items-center justify-between gap-2">
                       <div>
@@ -3688,6 +3905,25 @@ export default function AdminDashboard() {
                                       <strong className="text-sm font-extrabold text-white">
                                         {comment.authorName}
                                       </strong>
+                                      {(() => {
+                                        const sid = resolveStudentPresenceId(comment.authorName, students);
+                                        if (!sid) return null;
+                                        const stPres = getPresenceStatusInfo(sid, livePresenceMap, presenceClock);
+                                        return (
+                                          <span
+                                            className={`inline-flex items-center gap-1 text-[10.5px] font-medium ${
+                                              stPres.online ? 'text-emerald-300' : 'text-white/45'
+                                            }`}
+                                          >
+                                            <span
+                                              className={`w-1.5 h-1.5 rounded-full ${
+                                                stPres.online ? 'bg-emerald-400 animate-pulse' : 'bg-white/30'
+                                              }`}
+                                            />
+                                            <span>{stPres.label}</span>
+                                          </span>
+                                        );
+                                      })()}
                                       {isUnread && (
                                         <span className="px-2 py-0.5 rounded-full bg-[#ED101C] text-white text-[10px] font-bold">
                                           Nova dúvida
@@ -4095,7 +4331,7 @@ export default function AdminDashboard() {
 
                 {/* Sub-abas CENTRALIZADAS BLACK */}
                 <div className="flex justify-center">
-                  <div className="w-full max-w-2xl grid grid-cols-3 gap-1.5 bg-[#0D0F16] border border-white/10 p-1.5 rounded-2xl shadow-lg">
+                  <div className="w-full max-w-4xl grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-[#0D0F16] border border-white/10 p-1.5 rounded-2xl shadow-lg">
                     {[
                       {
                         id: 'chamada',
@@ -4106,9 +4342,17 @@ export default function AdminDashboard() {
                         badgeRed: false,
                       },
                       {
+                        id: 'online',
+                        short: 'Online 90%',
+                        label: 'Presença Online',
+                        icon: PlayCircle,
+                        badge: '90%',
+                        badgeRed: false,
+                      },
+                      {
                         id: 'atestados',
                         short: 'Atestados',
-                        label: 'Atestados Recebidos',
+                        label: 'Atestados',
                         icon: FileText,
                         badge:
                           pendingJustifications.length > 0
@@ -4121,7 +4365,7 @@ export default function AdminDashboard() {
                       {
                         id: 'quadro',
                         short: '11 Sábados',
-                        label: 'Quadro 11 Sábados',
+                        label: '11 Sábados',
                         icon: Users,
                         badge: `${confirmedList.length}/${CLASS_SATURDAYS.length}`,
                         badgeRed: false,
@@ -4203,6 +4447,16 @@ export default function AdminDashboard() {
                               <span className="text-[11px] font-mono font-bold uppercase text-[#FF6B74]">
                                 Módulo {String(Math.max(0, activeSatIndex) + 1).padStart(2, '0')} • {activeSatDate}
                               </span>
+                              {selectedSaturday === activeWorkingIso ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#ED101C]/20 border border-[#ED101C]/45 text-[#FF6B74]">
+                                  ● Mês / Dia Atual
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 border border-amber-400/40 text-amber-300 inline-flex items-center gap-1">
+                                  <Unlock className="w-2.5 h-2.5" />
+                                  <span>{selectedSaturday < activeWorkingIso ? 'Mês Anterior (Consulta)' : 'Mês Futuro (Consulta)'}</span>
+                                </span>
+                              )}
                               {confirmedDays[selectedSaturday] && !attendanceDirty ? (
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 border border-emerald-500/35 text-emerald-300">
                                   ✓ Salva
@@ -4219,22 +4473,56 @@ export default function AdminDashboard() {
                           </div>
                         </div>
 
-                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto min-w-0">
+                        <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2 w-full lg:w-auto min-w-0">
                           <select
                             value={selectedSaturday}
-                            onChange={(e) => {
-                              setSelectedSaturday(e.target.value);
-                              setAttendanceDirty(false);
-                            }}
+                            onChange={(e) => handleSelectSaturday(e.target.value)}
                             className="w-full sm:w-auto max-w-full truncate bg-[#090B10] border border-white/15 focus:border-[#ED101C] rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-white font-semibold focus:outline-none"
                           >
-                            {CLASS_SATURDAYS.map((s) => (
-                              <option key={s.iso} value={s.iso}>
-                                {confirmedDays[s.iso] ? '✓ ' : '○ '}
-                                {s.label}
-                              </option>
-                            ))}
+                            {CLASS_SATURDAYS.map((s) => {
+                              const locked = isSaturdayLocked(s.iso);
+                              const isCurrentDay = s.iso === activeWorkingIso;
+                              return (
+                                <option key={s.iso} value={s.iso} disabled={locked}>
+                                  {locked
+                                    ? '🔒 '
+                                    : isCurrentDay
+                                    ? '● '
+                                    : confirmedDays[s.iso]
+                                    ? '✓ '
+                                    : '○ '}
+                                  {s.label}
+                                  {locked ? ' (Travado)' : isCurrentDay ? ' • Atual' : ''}
+                                </option>
+                              );
+                            })}
                           </select>
+                          <button
+                            type="button"
+                            onClick={handleTogglePeriodUnlock}
+                            title={
+                              isPeriodUnlocked
+                                ? 'Reativar trava e voltar para o mês/dia atual'
+                                : 'Destravar temporariamente para consultar ou editar outros meses'
+                            }
+                            className={`w-full sm:w-auto justify-center px-3 py-2.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-all shrink-0 ${
+                              isPeriodUnlocked
+                                ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/45 text-amber-200'
+                                : 'bg-[#090B10] hover:bg-white/[0.08] border-white/15 hover:border-[#ED101C]/50 text-white/80 hover:text-white'
+                            }`}
+                          >
+                            {isPeriodUnlocked ? (
+                              <>
+                                <Unlock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                                <span>Travar no Atual</span>
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="w-3.5 h-3.5 text-[#FF5A65] shrink-0" />
+                                <span>Destravar Meses</span>
+                              </>
+                            )}
+                          </button>
                           <button
                             type="button"
                             onClick={handleMarkAllPresent}
@@ -4246,43 +4534,84 @@ export default function AdminDashboard() {
                         </div>
                       </div>
 
-                      {/* Mini-trilha navegável dos 11 Sábados (1 clique troca a chamada) */}
-                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                        {CLASS_SATURDAYS.map((sat, idx) => {
-                          const isSaved = Boolean(confirmedDays[sat.iso]);
-                          const isCurrent = selectedSaturday === sat.iso;
-                          const shortDate = sat.label.slice(0, 5);
-                          return (
-                            <button
-                              key={sat.iso}
-                              type="button"
-                              onClick={() => {
-                                setSelectedSaturday(sat.iso);
-                                setAttendanceDirty(false);
-                              }}
-                              title={sat.label}
-                              className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-mono font-bold inline-flex items-center gap-1.5 shrink-0 transition-all ${
-                                isCurrent
-                                  ? 'bg-[#ED101C] border-[#FF6B74] text-white shadow-[0_4px_14px_rgba(237,16,28,0.35)]'
-                                  : isSaved
-                                  ? 'bg-[#0C1018] border-emerald-500/30 text-white/80 hover:border-emerald-400/60'
-                                  : 'bg-[#090B10] border-white/10 text-white/45 hover:text-white/80'
-                              }`}
-                            >
-                              <span
-                                className={`w-1.5 h-1.5 rounded-full ${
+                      {/* Mini-trilha navegável dos 11 Sábados (travada fora do dia atual, com opção de destravar ao lado) */}
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                          {CLASS_SATURDAYS.map((sat, idx) => {
+                            const isSaved = Boolean(confirmedDays[sat.iso]);
+                            const isCurrent = selectedSaturday === sat.iso;
+                            const isWorkingDay = sat.iso === activeWorkingIso;
+                            const locked = isSaturdayLocked(sat.iso);
+                            const shortDate = sat.label.slice(0, 5);
+                            return (
+                              <button
+                                key={sat.iso}
+                                type="button"
+                                onClick={() => handleSelectSaturday(sat.iso)}
+                                title={
+                                  locked
+                                    ? `${sat.label} — Travado (clique em "Destravar Meses" para abrir)`
+                                    : sat.label
+                                }
+                                className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-mono font-bold inline-flex items-center gap-1.5 shrink-0 transition-all ${
                                   isCurrent
-                                    ? 'bg-white'
+                                    ? 'bg-[#ED101C] border-[#FF6B74] text-white shadow-[0_4px_14px_rgba(237,16,28,0.35)]'
+                                    : locked
+                                    ? 'bg-[#07090E] border-white/[0.06] text-white/30 cursor-not-allowed hover:border-white/15'
                                     : isSaved
-                                    ? 'bg-emerald-400'
-                                    : 'bg-white/25'
+                                    ? 'bg-[#0C1018] border-emerald-500/30 text-white/80 hover:border-emerald-400/60'
+                                    : 'bg-[#090B10] border-white/10 text-white/55 hover:text-white/90'
                                 }`}
-                              />
-                              <span>M{String(idx + 1).padStart(2, '0')}</span>
-                              <span className="opacity-70">{shortDate}</span>
+                              >
+                                {locked ? (
+                                  <Lock className="w-3 h-3 text-white/35 shrink-0" />
+                                ) : (
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full ${
+                                      isCurrent
+                                        ? 'bg-white'
+                                        : isWorkingDay
+                                        ? 'bg-[#FF5A65]'
+                                        : isSaved
+                                        ? 'bg-emerald-400'
+                                        : 'bg-white/25'
+                                    }`}
+                                  />
+                                )}
+                                <span>M{String(idx + 1).padStart(2, '0')}</span>
+                                <span className="opacity-70">{shortDate}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-white/45 px-0.5">
+                          <span className="inline-flex items-center gap-1.5">
+                            {isPeriodUnlocked ? (
+                              <>
+                                <Unlock className="w-3 h-3 text-amber-300" />
+                                <span className="text-amber-200/85">
+                                  Consulta livre ativa — você pode navegar por módulos passados e futuros.
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="w-3 h-3 text-[#FF5A65]" />
+                                <span>
+                                  Bloqueio de segurança ativo: somente o módulo do dia atual está liberado para evitar lançamentos errados.
+                                </span>
+                              </>
+                            )}
+                          </span>
+                          {isPeriodUnlocked && selectedSaturday !== activeWorkingIso && (
+                            <button
+                              type="button"
+                              onClick={handleTogglePeriodUnlock}
+                              className="text-[#FF6B74] hover:text-white font-bold underline underline-offset-2"
+                            >
+                              Voltar para o módulo atual ({CLASS_SATURDAYS.find((s) => s.iso === activeWorkingIso)?.label.slice(0, 5)})
                             </button>
-                          );
-                        })}
+                          )}
+                        </div>
                       </div>
 
                       {/* Barra de Busca + Filtro Rápido da Chamada */}
@@ -4455,7 +4784,239 @@ export default function AdminDashboard() {
                 )}
 
                 {/* =========================================================
-                    SUB-ABA 2: JUSTIFICATIVAS DE FALTA E ATESTADOS RECEBIDOS
+                    SUB-ABA 2: PRESENÇA ONLINE AUTOMÁTICA (REGRA DE 90%)
+                ========================================================= */}
+                {presencaSubTab === 'online' && (() => {
+                  const targetModules =
+                    onlineModuleFilter === 'todos'
+                      ? modules200h
+                      : modules200h.filter((m) => m.modulo === onlineModuleFilter);
+                  const targetLessons = targetModules.flatMap((m) =>
+                    m.aulas.map((a) => ({ ...a, moduloNumero: m.modulo, moduloTitulo: m.titulo }))
+                  );
+                  const q = onlineSearch.trim().toLowerCase();
+                  const filteredOnlineStudents = students.filter(
+                    (st) =>
+                      !q ||
+                      String(st.nome || '').toLowerCase().includes(q) ||
+                      String(st.cpf || '').toLowerCase().includes(q)
+                  );
+
+                  return (
+                    <div className="admin-glass-card rounded-3xl p-4 sm:p-6 space-y-5">
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-white/10">
+                        <div className="flex items-center gap-3">
+                          <span className="w-10 h-10 rounded-xl bg-[#ED101C]/15 border border-[#ED101C]/40 flex items-center justify-center shrink-0">
+                            <PlayCircle className="w-5 h-5 text-[#FF5A65]" />
+                          </span>
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h2 className="font-display font-extrabold text-base sm:text-lg text-white">
+                                Presença Online Automática (Meta {ONLINE_PRESENCE_THRESHOLD_PCT}%)
+                              </h2>
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-500/12 border border-emerald-500/35 text-emerald-300">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                                <span>
+                                  {studentsOnlineCount === 1
+                                    ? '1 aluno online'
+                                    : `${studentsOnlineCount} alunos online`}
+                                </span>
+                              </span>
+                            </div>
+                            <p className="text-xs text-white/60">
+                              A presença é registrada automaticamente assim que o aluno assiste {ONLINE_PRESENCE_THRESHOLD_PCT}% ou mais da aula no Portal.
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full lg:w-auto">
+                          <div className="relative flex-1 sm:w-56">
+                            <Search className="w-4 h-4 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <input
+                              type="text"
+                              value={onlineSearch}
+                              onChange={(e) => setOnlineSearch(e.target.value)}
+                              placeholder="Buscar aluno..."
+                              className="w-full bg-[#090B10] border border-white/10 focus:border-[#ED101C] rounded-xl pl-9 pr-3 py-2 text-xs text-white placeholder:text-white/35 focus:outline-none"
+                            />
+                          </div>
+                          <select
+                            value={onlineModuleFilter}
+                            onChange={(e) => setOnlineModuleFilter(e.target.value)}
+                            className="bg-[#090B10] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2 text-xs text-white font-semibold focus:outline-none"
+                          >
+                            <option value="todos">Todos os 11 Módulos ({modules200h.reduce((acc, m) => acc + m.aulas.length, 0)} aulas)</option>
+                            {modules200h.map((m) => (
+                              <option key={m.modulo} value={m.modulo}>
+                                Mód. {m.modulo} — {m.titulo} ({m.aulas.length} aulas)
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl bg-[#090B10] border border-white/10 divide-y divide-white/[0.06] overflow-hidden">
+                        {filteredOnlineStudents.length === 0 ? (
+                          <div className="p-8 text-center text-xs text-white/50">
+                            Nenhum aluno encontrado com esse filtro.
+                          </div>
+                        ) : (
+                          filteredOnlineStudents.map((st) => {
+                            const stMap = onlineAttendanceMap[st.id] || {};
+                            let presentCount = 0;
+                            let pctSum = 0;
+                            targetLessons.forEach((lesson) => {
+                              const rec = stMap[lesson.id];
+                              const pct = rec?.pct || 0;
+                              pctSum += pct;
+                              if (rec?.present || pct >= ONLINE_PRESENCE_THRESHOLD_PCT) {
+                                presentCount += 1;
+                              }
+                            });
+                            const totalCount = Math.max(1, targetLessons.length);
+                            const completionPct = Math.round((presentCount / totalCount) * 100);
+                            const avgWatchPct = Math.round(pctSum / totalCount);
+                            const isExpanded = expandedOnlineStudentId === st.id;
+                            const initials = (st.nome || 'AL')
+                              .trim()
+                              .split(/\s+/)
+                              .slice(0, 2)
+                              .map((w) => w[0])
+                              .join('')
+                              .toUpperCase();
+
+                            const stPres = getPresenceStatusInfo(st.id, livePresenceMap, presenceClock);
+
+                            return (
+                              <div key={st.id} className="transition-colors">
+                                <div className="px-4 py-3.5 hover:bg-white/[0.02] flex flex-col md:flex-row md:items-center justify-between gap-3">
+                                  <div className="flex items-center gap-3 min-w-0">
+                                    <span className="relative w-8 h-8 rounded-full bg-white/[0.06] border border-white/10 text-[11px] font-extrabold text-white flex items-center justify-center shrink-0">
+                                      {initials}
+                                      <span
+                                        className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#090B10] ${
+                                          stPres.online ? 'bg-emerald-400' : 'bg-zinc-500'
+                                        }`}
+                                      />
+                                    </span>
+                                    <div className="min-w-0">
+                                      <strong className="text-xs sm:text-sm text-white block truncate">
+                                        {st.nome}
+                                      </strong>
+                                      <span className="text-[11px] text-white/45 font-mono block truncate">
+                                        {st.cpf} •{' '}
+                                        <span className={stPres.online ? 'text-emerald-300 font-semibold' : 'text-white/45'}>
+                                          {stPres.label}
+                                        </span>
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div className="flex flex-wrap items-center gap-3 sm:gap-4 justify-between md:justify-end">
+                                    <div className="w-36 sm:w-44">
+                                      <div className="flex items-center justify-between text-[11px] font-mono mb-1">
+                                        <span className="text-white/75 font-bold">
+                                          {presentCount}/{targetLessons.length} aulas
+                                        </span>
+                                        <span className="text-white/50">{completionPct}%</span>
+                                      </div>
+                                      <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+                                        <div
+                                          className={`h-full rounded-full transition-all ${
+                                            completionPct >= 75
+                                              ? 'bg-emerald-400'
+                                              : completionPct > 0
+                                              ? 'bg-amber-400'
+                                              : 'bg-white/20'
+                                          }`}
+                                          style={{ width: `${Math.max(completionPct > 0 ? 6 : 0, completionPct)}%` }}
+                                        />
+                                      </div>
+                                    </div>
+
+                                    <span
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold border ${
+                                        presentCount === targetLessons.length && targetLessons.length > 0
+                                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                          : presentCount > 0 || avgWatchPct > 0
+                                          ? 'bg-amber-500/12 border-amber-400/35 text-amber-200'
+                                          : 'bg-white/[0.04] border-white/10 text-white/45'
+                                      }`}
+                                    >
+                                      {presentCount === targetLessons.length && targetLessons.length > 0
+                                        ? '✓ 100% Presente'
+                                        : presentCount > 0 || avgWatchPct > 0
+                                        ? `Média ${avgWatchPct}%`
+                                        : 'Sem acesso'}
+                                    </span>
+
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedOnlineStudentId(isExpanded ? null : st.id)
+                                      }
+                                      className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/10 border border-white/10 text-[11px] font-bold text-white/80 inline-flex items-center gap-1 transition-colors"
+                                    >
+                                      <span>{isExpanded ? 'Fechar' : 'Ver Aulas'}</span>
+                                      {isExpanded ? (
+                                        <ChevronUp className="w-3.5 h-3.5" />
+                                      ) : (
+                                        <ChevronDown className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {isExpanded && (
+                                  <div className="px-4 pb-4 pt-1 bg-[#06070B] border-t border-white/[0.05]">
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2">
+                                      {targetLessons.map((lesson) => {
+                                        const rec = stMap[lesson.id];
+                                        const pct = rec?.pct || 0;
+                                        const isPresent = Boolean(
+                                          rec?.present || pct >= ONLINE_PRESENCE_THRESHOLD_PCT
+                                        );
+                                        return (
+                                          <div
+                                            key={`${st.id}-${lesson.id}`}
+                                            className="p-2.5 rounded-xl bg-[#0D1017] border border-white/[0.07] flex items-center justify-between gap-2"
+                                          >
+                                            <div className="min-w-0">
+                                              <span className="text-[10px] font-mono text-white/45 block">
+                                                Mód. {lesson.moduloNumero} • Aula {lesson.ordem}
+                                              </span>
+                                              <strong className="text-[11px] text-white/90 block truncate">
+                                                {lesson.titulo}
+                                              </strong>
+                                            </div>
+                                            <span
+                                              className={`px-2 py-0.5 rounded-md text-[10px] font-mono font-bold shrink-0 border ${
+                                                isPresent
+                                                  ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                                  : pct > 0
+                                                  ? 'bg-amber-500/15 border-amber-400/35 text-amber-200'
+                                                  : 'bg-white/[0.03] border-white/10 text-white/40'
+                                              }`}
+                                            >
+                                              {isPresent ? `✓ ${pct}%` : pct > 0 ? `${pct}%` : '0%'}
+                                            </span>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* =========================================================
+                    SUB-ABA 3: JUSTIFICATIVAS DE FALTA E ATESTADOS RECEBIDOS
                 ========================================================= */}
                 {presencaSubTab === 'atestados' && (
                   <div className="admin-glass-card rounded-3xl p-4 sm:p-6 border-l-4 border-l-[#ED101C] space-y-5">
@@ -4689,6 +5250,27 @@ export default function AdminDashboard() {
                         </div>
                         <button
                           type="button"
+                          onClick={handleTogglePeriodUnlock}
+                          className={`px-3 py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-all ${
+                            isPeriodUnlocked
+                              ? 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/45 text-amber-200'
+                              : 'bg-[#090B10] hover:bg-white/[0.08] border-white/15 text-white/75 hover:text-white'
+                          }`}
+                        >
+                          {isPeriodUnlocked ? (
+                            <>
+                              <Unlock className="w-3.5 h-3.5 text-amber-300" />
+                              <span>Travar no Atual</span>
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3.5 h-3.5 text-[#FF5A65]" />
+                              <span>Destravar Meses</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
                           onClick={handleExportAttendanceCsv}
                           className="px-3.5 py-2 rounded-xl bg-white/[0.06] hover:bg-white/15 border border-white/15 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all"
                         >
@@ -4703,6 +5285,7 @@ export default function AdminDashboard() {
                       {CLASS_SATURDAYS.map((sat, idx) => {
                         const isSaved = Boolean(confirmedDays[sat.iso]);
                         const isSelected = selectedSaturday === sat.iso;
+                        const locked = isSaturdayLocked(sat.iso);
                         let pCount = 0;
                         let jCount = 0;
                         let fCount = 0;
@@ -4721,16 +5304,18 @@ export default function AdminDashboard() {
                             key={sat.iso}
                             type="button"
                             onClick={() => {
-                              setSelectedSaturday(sat.iso);
-                              setAttendanceDirty(false);
-                              setPresencaSubTab('chamada');
+                              if (handleSelectSaturday(sat.iso)) {
+                                setPresencaSubTab('chamada');
+                              }
                             }}
-                            className={`p-3.5 rounded-2xl border text-left transition-all hover:-translate-y-0.5 space-y-2.5 ${
+                            className={`p-3.5 rounded-2xl border text-left transition-all space-y-2.5 ${
                               isSelected
-                                ? 'bg-[#1A0B0F] border-[#ED101C] shadow-[0_0_18px_rgba(237,16,28,0.2)]'
+                                ? 'bg-[#1A0B0F] border-[#ED101C] shadow-[0_0_18px_rgba(237,16,28,0.2)] hover:-translate-y-0.5'
+                                : locked
+                                ? 'bg-[#080A0F] border-white/[0.06] opacity-55 hover:opacity-75 cursor-not-allowed'
                                 : isSaved
-                                ? 'bg-[#0C0F18] border-white/10 hover:border-emerald-400/50'
-                                : 'bg-[#090B10] border-white/[0.07] hover:border-white/20 opacity-75 hover:opacity-100'
+                                ? 'bg-[#0C0F18] border-white/10 hover:border-emerald-400/50 hover:-translate-y-0.5'
+                                : 'bg-[#090B10] border-white/[0.07] hover:border-white/20 opacity-80 hover:opacity-100 hover:-translate-y-0.5'
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
@@ -4738,13 +5323,22 @@ export default function AdminDashboard() {
                                 {dateLabel}
                               </span>
                               <span
-                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                  isSaved
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 ${
+                                  locked
+                                    ? 'bg-white/5 text-white/45 border border-white/10'
+                                    : isSaved
                                     ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
                                     : 'bg-white/5 text-white/50 border border-white/10'
                                 }`}
                               >
-                                {isSaved ? `✓ ${dayPct}%` : `Mód. ${String(idx + 1).padStart(2, '0')}`}
+                                {locked && <Lock className="w-2.5 h-2.5" />}
+                                <span>
+                                  {locked
+                                    ? 'Travado'
+                                    : isSaved
+                                    ? `✓ ${dayPct}%`
+                                    : `Mód. ${String(idx + 1).padStart(2, '0')}`}
+                                </span>
                               </span>
                             </div>
 
@@ -4772,7 +5366,9 @@ export default function AdminDashboard() {
                                   <span className="text-emerald-300">{pCount}P</span>
                                   <span className="text-amber-300">{jCount}J</span>
                                   <span className="text-[#FF6B74]">{fCount}F</span>
-                                  <span className="text-white/45">Abrir chamada →</span>
+                                  <span className="text-white/45">
+                                    {locked ? 'Somente leitura' : 'Abrir chamada →'}
+                                  </span>
                                 </div>
                               </>
                             ) : (
@@ -4959,40 +5555,40 @@ export default function AdminDashboard() {
               ABA 5: FINANCEIRO, BOLETOS (10X), LEMBRETES, DESPESAS E GATEWAY
           ================================================================= */}
           {activeTab === 'financeiro' && (
-            <div className="space-y-6">
-              {/* 3 KPIs Semáforo em Tela Cheia */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="admin-glass-card p-5 sm:p-6 rounded-3xl border-t-2 border-t-amber-400 hover:-translate-y-0.5 flex items-center justify-between gap-3">
-                  <div>
-                    <span className="text-xs text-white/65 block">Faturamento do Mês (APH 200h)</span>
-                    <strong className="font-display font-extrabold text-2xl sm:text-3xl text-amber-300 mt-1 block tabular-nums">
+            <div className="space-y-4 sm:space-y-6">
+              {/* 3 KPIs Semáforo (compacto 2+1 no mobile, 3 colunas no desktop) */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4">
+                <div className="admin-glass-card p-3.5 sm:p-6 rounded-2xl sm:rounded-3xl border-t-2 border-t-amber-400 hover:-translate-y-0.5 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <span className="text-[11px] sm:text-xs text-white/65 block truncate">Faturamento (Mês)</span>
+                    <strong className="font-display font-extrabold text-lg sm:text-3xl text-amber-300 mt-1 block tabular-nums truncate">
                       {formatBRL(monthlyRevenue)}
                     </strong>
                   </div>
-                  <span className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-400/35 flex items-center justify-center shrink-0">
+                  <span className="hidden sm:flex w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-400/35 items-center justify-center shrink-0">
                     <TrendingUp className="w-5 h-5 text-amber-300" />
                   </span>
                 </div>
-                <div className="admin-glass-card p-5 sm:p-6 rounded-3xl border-t-2 border-t-[#ED101C] hover:-translate-y-0.5 flex items-center justify-between gap-3">
-                  <div>
-                    <span className="text-xs text-white/65 block">Despesas Lançadas</span>
-                    <strong className="font-display font-extrabold text-2xl sm:text-3xl text-[#FF5A65] mt-1 block tabular-nums">
+                <div className="admin-glass-card p-3.5 sm:p-6 rounded-2xl sm:rounded-3xl border-t-2 border-t-[#ED101C] hover:-translate-y-0.5 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <span className="text-[11px] sm:text-xs text-white/65 block truncate">Despesas Lançadas</span>
+                    <strong className="font-display font-extrabold text-lg sm:text-3xl text-[#FF5A65] mt-1 block tabular-nums truncate">
                       {formatBRL(totalExpenses)}
                     </strong>
                   </div>
-                  <span className="w-11 h-11 rounded-2xl bg-[#ED101C]/15 border border-[#ED101C]/40 flex items-center justify-center shrink-0">
+                  <span className="hidden sm:flex w-11 h-11 rounded-2xl bg-[#ED101C]/15 border border-[#ED101C]/40 items-center justify-center shrink-0">
                     <Receipt className="w-5 h-5 text-[#FF5A65]" />
                   </span>
                 </div>
-                <div className="admin-glass-card p-5 sm:p-6 rounded-3xl border-t-2 border-t-emerald-400 hover:-translate-y-0.5 flex items-center justify-between gap-3">
-                  <div>
-                    <span className="text-xs text-white/70 block">Lucro Líquido ({profitMarginPct}%)</span>
-                    <strong className="font-display font-extrabold text-2xl sm:text-3xl text-emerald-400 mt-1 block tabular-nums">
+                <div className="col-span-2 sm:col-span-1 admin-glass-card p-3.5 sm:p-6 rounded-2xl sm:rounded-3xl border-t-2 border-t-emerald-400 hover:-translate-y-0.5 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <span className="text-[11px] sm:text-xs text-white/70 block truncate">Lucro Líquido ({profitMarginPct}%)</span>
+                    <strong className="font-display font-extrabold text-xl sm:text-3xl text-emerald-400 mt-1 block tabular-nums truncate">
                       {formatBRL(netProfit)}
                     </strong>
                   </div>
-                  <span className="w-11 h-11 rounded-2xl bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center shrink-0">
-                    <DollarSign className="w-5 h-5 text-emerald-400" />
+                  <span className="w-9 h-9 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-emerald-500/15 border border-emerald-400/35 flex items-center justify-center shrink-0">
+                    <DollarSign className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400" />
                   </span>
                 </div>
               </div>
@@ -5075,8 +5671,8 @@ export default function AdminDashboard() {
                     </div>
                   </div>
 
-                  {/* Seletor de Aluno no Financeiro + Lista das 10 Parcelas */}
-                  <div className="admin-glass-card rounded-3xl p-5 sm:p-6 space-y-5">
+                    {/* Seletor de Aluno no Financeiro + Lista das 10 Parcelas */}
+                    <div className="admin-glass-card rounded-3xl p-3.5 sm:p-6 space-y-4 sm:space-y-5">
                     <div className="p-4 rounded-2xl bg-[#0D0F16] border border-[#ED101C]/35 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                       <div className="flex items-center gap-3.5 min-w-0">
                         <span className="w-11 h-11 rounded-2xl bg-[#ED101C]/15 border border-[#ED101C]/45 text-[#FF5A65] font-display font-extrabold text-sm flex items-center justify-center shrink-0">
@@ -5129,7 +5725,7 @@ export default function AdminDashboard() {
                       </p>
                     </div>
 
-                    <div className="space-y-2.5">
+                    <div className="rounded-2xl bg-[#090B10] border border-white/10 divide-y divide-white/[0.06] overflow-hidden">
                       {installments.map((p) => {
                         const isPaid = p.status === 'paga';
                         const needsAttention = p.status === 'aberta' || p.status === 'atrasada';
@@ -5144,53 +5740,80 @@ export default function AdminDashboard() {
                         return (
                           <div
                             key={p.numero}
-                            className={`p-4 rounded-2xl bg-[#151824] hover:bg-[#1B1F2E] border border-white/10 border-l-4 ${rowBorder} flex flex-col xl:flex-row xl:items-center justify-between gap-3 transition-all`}
+                            className={`p-3.5 sm:p-4 hover:bg-white/[0.025] border-l-[3px] ${rowBorder} flex flex-col xl:flex-row xl:items-center justify-between gap-3 transition-colors`}
                           >
-                            <div className="flex items-center gap-3.5 min-w-0">
-                              <span className="w-10 h-10 rounded-xl bg-white/[0.06] border border-white/10 font-mono text-xs font-extrabold text-white flex items-center justify-center shrink-0">
-                                {String(p.numero).padStart(2, '0')}/10
-                              </span>
-                              <div className="min-w-0">
-                                <strong className="text-sm text-white block">
-                                  Parcela {p.numero} — {p.valor} (Venc. {p.vencimento})
-                                </strong>
-                                {isPaid ? (
-                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs mt-0.5">
-                                    <span className="text-emerald-300 font-bold">
-                                      Pago via {p.metodo || 'PIX'}
+                            <div className="flex items-start sm:items-center justify-between gap-3 min-w-0 flex-1">
+                              <div className="flex items-start sm:items-center gap-3 min-w-0">
+                                <span className="w-9 h-9 rounded-xl bg-white/[0.06] border border-white/10 font-mono text-[11px] font-extrabold text-white flex items-center justify-center shrink-0">
+                                  {String(p.numero).padStart(2, '0')}/10
+                                </span>
+                                <div className="min-w-0">
+                                  <strong className="text-xs sm:text-sm text-white block">
+                                    Parcela {p.numero} • {p.valor}{' '}
+                                    <span className="font-normal text-white/55 text-[11px] sm:text-xs">
+                                      (Venc. {p.vencimento})
                                     </span>
-                                    <span className="text-white/45">•</span>
-                                    <span className="text-white/70 font-mono">
-                                      {p.pagoEm || `${p.vencimento} às 14:20`}
+                                  </strong>
+                                  {isPaid ? (
+                                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] sm:text-xs mt-0.5">
+                                      <span className="text-emerald-300 font-bold">
+                                        Pago via {p.metodo || 'PIX'}
+                                      </span>
+                                      <span className="text-white/45">•</span>
+                                      <span className="text-white/65 font-mono">
+                                        {p.pagoEm || `${p.vencimento} às 14:20`}
+                                      </span>
+                                      {p.recebidoPor && (
+                                        <span className="hidden sm:inline text-white/50">
+                                          • Por {p.recebidoPor}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-[11px] sm:text-xs text-white/55 block truncate mt-0.5">
+                                      {p.boletoNome
+                                        ? `✓ Boleto: ${p.boletoNome} (${p.boletoTamanho})`
+                                        : 'Aguardando pagamento'}
                                     </span>
-                                    {p.recebidoPor && (
-                                      <>
-                                        <span className="text-white/45">•</span>
-                                        <span className="text-white/55">Por {p.recebidoPor}</span>
-                                      </>
-                                    )}
-                                  </div>
-                                ) : (
-                                  <span className="text-xs text-white/60 block truncate">
-                                    {p.boletoNome
-                                      ? `✓ Boleto anexado: ${p.boletoNome} (${p.boletoTamanho})`
-                                      : 'Aguardando pagamento ou baixa administrativa'}
-                                  </span>
-                                )}
-                                {p.observacaoPagamento && isPaid && (
-                                  <span className="text-[11px] text-white/50 italic block mt-0.5 truncate">
-                                    Obs.: {p.observacaoPagamento}
-                                  </span>
-                                )}
+                                  )}
+                                  {p.observacaoPagamento && isPaid && (
+                                    <span className="text-[11px] text-white/45 italic block mt-0.5 truncate">
+                                      Obs.: {p.observacaoPagamento}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
+
+                              {/* Status clicável direto no mobile (topo direito da parcela) */}
+                              <button
+                                type="button"
+                                onClick={() => openPaymentEditorModal(p, isPaid ? 'paga' : 'paga')}
+                                className={`sm:hidden px-2 py-1 rounded-lg text-[10px] font-bold border shrink-0 ${
+                                  isPaid
+                                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                                    : p.status === 'atrasada'
+                                    ? 'bg-[#ED101C]/20 border-[#ED101C]/55 text-[#FF6B74]'
+                                    : p.status === 'aberta'
+                                    ? 'bg-amber-500/15 border-amber-400/45 text-amber-300'
+                                    : 'bg-sky-500/15 border-sky-400/35 text-sky-300'
+                                }`}
+                              >
+                                {isPaid
+                                  ? '✓ Paga'
+                                  : p.status === 'atrasada'
+                                  ? '⚠ Atrasada'
+                                  : p.status === 'aberta'
+                                  ? 'Aberta'
+                                  : 'Futura'}
+                              </button>
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 pl-12 sm:pl-0">
                               <button
                                 type="button"
                                 onClick={() => openPaymentEditorModal(p, isPaid ? 'paga' : 'paga')}
                                 title="Abrir tela para alterar status, forma de pagamento (PIX, Cartão, Dinheiro), data e horário"
-                                className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all active:scale-95 ${
+                                className={`hidden sm:inline-flex px-3 py-1.5 rounded-xl text-xs font-bold border transition-all active:scale-95 ${
                                   isPaid
                                     ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-500/40 text-emerald-300'
                                     : p.status === 'atrasada'
@@ -5212,7 +5835,7 @@ export default function AdminDashboard() {
                               <button
                                 type="button"
                                 onClick={() => openPaymentEditorModal(p)}
-                                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 border transition-all ${
+                                className={`px-2.5 sm:px-3.5 py-1.5 rounded-xl text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 border transition-all ${
                                   isPaid
                                     ? 'bg-white/[0.06] hover:bg-white/[0.14] border-white/15 text-white/85'
                                     : 'bg-emerald-500/15 hover:bg-emerald-600 border-emerald-400/45 text-emerald-300 hover:text-white'
@@ -5224,7 +5847,7 @@ export default function AdminDashboard() {
                                 }
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
-                                <span>{isPaid ? 'Editar Pagamento' : 'Dar Baixa'}</span>
+                                <span>{isPaid ? 'Editar' : 'Dar Baixa'}</span>
                               </button>
 
                               {/* Botões de Lembrete (Portal + WhatsApp) para parcelas Atrasadas ou Em Aberto */}
@@ -5233,11 +5856,12 @@ export default function AdminDashboard() {
                                   <button
                                     type="button"
                                     onClick={() => handleSendDueReminderToPortal(p)}
-                                    className="px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 transition-all"
+                                    className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/40 text-amber-300 text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 transition-all"
                                     title="Enviar alerta de vencimento para o sininho do Portal do Aluno"
                                   >
                                     <Bell className="w-3.5 h-3.5" />
-                                    <span>Avisar Portal</span>
+                                    <span className="sm:hidden">Portal</span>
+                                    <span className="hidden sm:inline">Avisar Portal</span>
                                   </button>
                                   <a
                                     href={getStudentWhatsAppUrl(
@@ -5248,7 +5872,7 @@ export default function AdminDashboard() {
                                     )}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-600 border border-emerald-500/35 text-emerald-300 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all"
+                                    className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-600 border border-emerald-500/35 text-emerald-300 hover:text-white text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 transition-all"
                                     title={`Enviar lembrete no WhatsApp de ${selectedFinanceStudent.nome} (${selectedFinanceStudent.telefone})`}
                                   >
                                     <Phone className="w-3.5 h-3.5" />
@@ -5268,7 +5892,7 @@ export default function AdminDashboard() {
                                       type: p.boletoTipo,
                                     })
                                   }
-                                  className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-bold inline-flex items-center gap-1.5"
+                                  className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-[11px] sm:text-xs font-bold inline-flex items-center gap-1"
                                   title="Visualizar arquivo anexado"
                                 >
                                   <FileText className="w-3.5 h-3.5 text-emerald-300" />
@@ -5282,18 +5906,18 @@ export default function AdminDashboard() {
                                   <button
                                     type="button"
                                     onClick={() => setReceiptModalParcela(p)}
-                                    className="px-3.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-600 border border-emerald-400/45 text-emerald-300 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all"
+                                    className="px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-600 border border-emerald-400/45 text-emerald-300 hover:text-white text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 transition-all"
                                     title="Abrir Comprovante Oficial de Pagamento da BLACK"
                                   >
                                     <Receipt className="w-3.5 h-3.5" />
                                     <span>Comprovante</span>
                                   </button>
                                   <label
-                                    className="px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/10 border border-white/10 text-white/60 hover:text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                                    className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/10 border border-white/10 text-white/60 hover:text-white text-[11px] sm:text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors"
                                     title="Anexar recibo ou comprovante opcional"
                                   >
                                     <Paperclip className="w-3.5 h-3.5" />
-                                    <span>{p.boletoNome ? 'Trocar Anexo' : 'Anexo'}</span>
+                                    <span className="hidden sm:inline">{p.boletoNome ? 'Trocar Anexo' : 'Anexo'}</span>
                                     <input
                                       type="file"
                                       accept=".pdf,image/*"
@@ -5307,9 +5931,9 @@ export default function AdminDashboard() {
                                   </label>
                                 </>
                               ) : (
-                                <label className="px-3.5 py-1.5 rounded-xl bg-[#ED101C] hover:bg-[#C80B15] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-red-glow-sm transition-all">
+                                <label className="px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-[#ED101C] hover:bg-[#C80B15] text-white text-[11px] sm:text-xs font-bold inline-flex items-center gap-1 cursor-pointer shadow-red-glow-sm transition-all">
                                   <Upload className="w-3.5 h-3.5" />
-                                  <span>{p.boletoNome ? 'Trocar Boleto' : 'Anexar Boleto'}</span>
+                                  <span>{p.boletoNome ? 'Trocar' : 'Boleto'}</span>
                                   <input
                                     type="file"
                                     accept=".pdf,image/*"
@@ -5327,7 +5951,7 @@ export default function AdminDashboard() {
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveBoleto(p.numero)}
-                                  className="p-2 rounded-xl bg-white/5 hover:bg-[#ED101C]/25 border border-white/15 text-white/75 hover:text-[#FF6B74]"
+                                  className="p-1.5 sm:p-2 rounded-xl bg-white/5 hover:bg-[#ED101C]/25 border border-white/15 text-white/75 hover:text-[#FF6B74]"
                                   title="Remover arquivo"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -5560,11 +6184,42 @@ export default function AdminDashboard() {
               ABA 6: COMUNICADOS (ESPAÇOSO, TEMPLATES EM 1 CLIQUE E SINCRONIZADO!)
           ================================================================= */}
           {activeTab === 'comunicados' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-              <form
-                onSubmit={handlePublishAnnouncement}
-                className="lg:col-span-5 admin-glass-card rounded-3xl p-6 border-t-2 border-t-[#ED101C] space-y-4"
-              >
+            <div className="space-y-4">
+              {/* Toggle Mobile Limpo (Publicar vs Mural sem rolar tudo!) */}
+              <div className="lg:hidden grid grid-cols-2 gap-1.5 bg-[#0D0F16] border border-white/10 p-1.5 rounded-2xl">
+                <button
+                  type="button"
+                  onClick={() => setMobileNoticeView('novo')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all ${
+                    mobileNoticeView === 'novo'
+                      ? 'bg-[#ED101C] text-white shadow-red-glow-sm'
+                      : 'text-white/65'
+                  }`}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Novo Aviso</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileNoticeView('mural')}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-all ${
+                    mobileNoticeView === 'mural'
+                      ? 'bg-[#ED101C] text-white shadow-red-glow-sm'
+                      : 'text-white/65'
+                  }`}
+                >
+                  <Megaphone className="w-3.5 h-3.5" />
+                  <span>Mural ({announcements.length})</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
+                <form
+                  onSubmit={handlePublishAnnouncement}
+                  className={`${
+                    mobileNoticeView === 'novo' ? 'block' : 'hidden lg:block'
+                  } lg:col-span-5 admin-glass-card rounded-3xl p-4 sm:p-6 border-t-2 border-t-[#ED101C] space-y-4`}
+                >
                 <div>
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold text-[#FF6B74]">
                     <span className="w-1.5 h-1.5 rounded-full bg-[#ED101C] animate-pulse" />
@@ -5795,7 +6450,11 @@ export default function AdminDashboard() {
                 </button>
               </form>
 
-              <div className="lg:col-span-7 admin-glass-card rounded-3xl p-6 space-y-4">
+              <div
+                className={`${
+                  mobileNoticeView === 'mural' ? 'block' : 'hidden lg:block'
+                } lg:col-span-7 admin-glass-card rounded-3xl p-4 sm:p-6 space-y-4`}
+              >
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
                   <div>
                     <h3 className="font-display font-extrabold text-lg text-white">
@@ -5916,309 +6575,521 @@ export default function AdminDashboard() {
                   </>
                 )}
               </div>
+              </div>
             </div>
           )}
 
           {/* =================================================================
-              ABA 7: CERTIFICADOS (200H) — EXPLICAÇÃO CLARA + FILA + EMISSOR A4
+              ABA 7: CERTIFICADOS (200H) — DESIGN EXECUTIVO BLACK
           ================================================================= */}
-          {activeTab === 'certificados' && (
-            <div className="space-y-6">
-              {/* Faixa Explicativa Clara das 2 Funções desta Tela */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="admin-glass-card rounded-2xl p-4 sm:p-5 border-l-4 border-l-amber-400 flex items-start gap-3.5">
-                  <span className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center shrink-0">
-                    <ShieldCheck className="w-5 h-5 text-amber-300" />
-                  </span>
-                  <div>
-                    <strong className="text-sm text-white block">
-                      1. Trava de Autorização (Libera no Portal do Aluno)
-                    </strong>
-                    <p className="text-xs text-white/65 mt-0.5 leading-relaxed">
-                      Quando o aluno conclui 100% das aulas, o diploma <strong className="text-white">não sai sozinho</strong>. Cai aqui pro Cleve conferir Nome/CPF e clicar em <strong className="text-emerald-300">Autorizar ✓</strong> — aí libera na hora no Portal do Aluno!
-                    </p>
-                  </div>
-                </div>
-                <div className="admin-glass-card rounded-2xl p-4 sm:p-5 border-l-4 border-l-[#ED101C] flex items-start gap-3.5">
-                  <span className="w-10 h-10 rounded-xl bg-[#ED101C]/15 border border-[#ED101C]/40 flex items-center justify-center shrink-0">
-                    <Award className="w-5 h-5 text-[#FF6B74]" />
-                  </span>
-                  <div>
-                    <strong className="text-sm text-white block">
-                      2. Emissor Direto (Impressão na Escola / 2ª Via)
-                    </strong>
-                    <p className="text-xs text-white/65 mt-0.5 leading-relaxed">
-                      Use o emissor abaixo caso queira imprimir o Certificado A4 Frente e Verso em papel couchê na escola ou enviar uma 2ª via em PDF para o aluno.
-                    </p>
-                  </div>
-                </div>
-              </div>
+          {activeTab === 'certificados' && (() => {
+            const approvedList = certRequests.filter((r) => r.status === 'approved');
+            const rejectedList = certRequests.filter((r) => r.status === 'rejected');
+            const filteredCertRequests = certRequests.filter((r) =>
+              certFilter === 'todas' ? true : r.status === certFilter
+            );
 
-              {/* BLOCO 1: SOLICITAÇÕES DE CERTIFICADO AGUARDANDO CONFERÊNCIA DO CLEVE! */}
-              <div className="admin-glass-card rounded-3xl p-5 sm:p-6 border border-amber-400/40 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <span className="text-xs font-mono font-bold uppercase text-amber-400 flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4" />
-                      <span>Trava de Segurança — Conferência Obrigatória pelo Diretor</span>
-                    </span>
-                    <h2 className="font-display font-extrabold text-lg sm:text-xl text-white mt-0.5">
-                      Solicitações de Liberação de Certificado ({certRequests.length})
-                    </h2>
-                    <p className="text-xs text-white/65">
-                      Confira se o Nome Completo e o CPF estão corretos (sem apelidos ou erros) antes de autorizar o PDF oficial para o aluno.
-                    </p>
-                  </div>
+            return (
+              <div className="space-y-6">
+                {/* 3 KPIs Executivos BLACK Unificados */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 sm:gap-4">
+                  {[
+                    {
+                      id: 'pending',
+                      label: 'Aguardando Conferência',
+                      value: pendingCertRequests.length,
+                      sub:
+                        pendingCertRequests.length > 0
+                          ? 'Conferir Nome/CPF antes de liberar'
+                          : 'Nenhuma solicitação pendente',
+                      icon: ShieldCheck,
+                      topBorder:
+                        pendingCertRequests.length > 0 ? 'border-t-[#ED101C]' : 'border-t-white/25',
+                      textCls: pendingCertRequests.length > 0 ? 'text-[#FF6B74]' : 'text-white',
+                      iconBox:
+                        pendingCertRequests.length > 0
+                          ? 'bg-[#ED101C]/12 border-[#ED101C]/40 text-[#FF5A65]'
+                          : 'bg-white/[0.04] border-white/10 text-white/60',
+                      onClick: () => {
+                        setCertSubTab('solicitacoes');
+                        setCertFilter(pendingCertRequests.length > 0 ? 'pending' : 'todas');
+                      },
+                    },
+                    {
+                      id: 'approved',
+                      label: 'Liberados no Portal',
+                      value: approvedList.length,
+                      sub: 'Disponíveis para download do aluno',
+                      icon: CheckCircle2,
+                      topBorder: 'border-t-emerald-400',
+                      textCls: 'text-emerald-400',
+                      iconBox: 'bg-emerald-500/12 border-emerald-500/35 text-emerald-400',
+                      onClick: () => {
+                        setCertSubTab('solicitacoes');
+                        setCertFilter('approved');
+                      },
+                    },
+                    {
+                      id: 'emissor',
+                      label: 'Emissão Direta (2ª Via)',
+                      value: approvedCertCount,
+                      sub: 'Abrir emissor A4 Frente e Verso →',
+                      icon: Award,
+                      topBorder: 'border-t-white/30',
+                      textCls: 'text-white',
+                      iconBox: 'bg-white/[0.06] border-white/15 text-white/85',
+                      onClick: () => setCertSubTab('emissor'),
+                    },
+                  ].map((kpi) => {
+                    const KpiIcon = kpi.icon;
+                    return (
+                      <button
+                        key={kpi.id}
+                        type="button"
+                        onClick={kpi.onClick}
+                        className={`admin-glass-card rounded-2xl p-4 sm:p-5 border-t-2 ${kpi.topBorder} text-left hover:-translate-y-0.5 transition-all group`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-[11px] sm:text-xs text-white/60 block truncate">
+                              {kpi.label}
+                            </span>
+                            <strong
+                              className={`font-display font-extrabold text-2xl sm:text-3xl mt-1 block tabular-nums ${kpi.textCls}`}
+                            >
+                              {kpi.value}
+                            </strong>
+                          </div>
+                          <span
+                            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl border flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${kpi.iconBox}`}
+                          >
+                            <KpiIcon className="w-4 h-4 sm:w-5 sm:h-5" />
+                          </span>
+                        </div>
+                        <span className="text-[10.5px] sm:text-[11px] text-white/45 block mt-2.5 truncate">
+                          {kpi.sub}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
 
-                {certRequests.length === 0 ? (
-                  <p className="text-sm text-white/55 p-4 rounded-2xl bg-white/[0.02] border border-white/5">
-                    Nenhuma solicitação recebida ainda.
-                  </p>
-                ) : (
-                  <div className="space-y-3">
-                    {certRequests.map((req) => {
-                      const isEditing = editingCertReq?.id === req.id;
+                {/* Sub-abas Centralizadas BLACK: Liberações (padrão) vs Emissor Direto (sob demanda) */}
+                <div className="flex justify-center">
+                  <div className="w-full max-w-xl grid grid-cols-2 gap-1.5 bg-[#0D0F16] border border-white/10 p-1.5 rounded-2xl shadow-lg">
+                    {[
+                      {
+                        id: 'solicitacoes',
+                        short: 'Liberações',
+                        label: 'Liberações de Alunos',
+                        icon: ShieldCheck,
+                        badge:
+                          pendingCertRequests.length > 0
+                            ? String(pendingCertRequests.length)
+                            : certRequests.length > 0
+                            ? String(certRequests.length)
+                            : null,
+                        badgeRed: pendingCertRequests.length > 0,
+                      },
+                      {
+                        id: 'emissor',
+                        short: 'Emissor Direto',
+                        label: 'Emissor Direto (2ª Via)',
+                        icon: Award,
+                        badge: null,
+                        badgeRed: false,
+                      },
+                    ].map((sub) => {
+                      const SubIcon = sub.icon;
+                      const isActive = certSubTab === sub.id;
                       return (
-                        <div
-                          key={req.id}
-                          className={`p-4 sm:p-5 rounded-2xl border space-y-3 transition-all ${
-                            req.status === 'pending'
-                              ? 'bg-[#1A120B] border-amber-400/55'
-                              : req.status === 'approved'
-                              ? 'bg-emerald-950/25 border-emerald-500/40'
-                              : 'bg-[#190A0D] border-[#ED101C]/45'
+                        <button
+                          key={sub.id}
+                          type="button"
+                          onClick={() => setCertSubTab(sub.id)}
+                          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 transition-all ${
+                            isActive
+                              ? 'bg-[#ED101C] text-white shadow-[0_6px_18px_rgba(237,16,28,0.35)]'
+                              : 'text-white/65 hover:text-white hover:bg-white/[0.04]'
                           }`}
                         >
-                          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                            <div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                <strong className="text-sm sm:text-base text-white">
-                                  {req.studentName}
-                                </strong>
-                                <span className="font-mono text-xs text-white/70">
-                                  CPF: {req.studentCpf}
-                                </span>
-                                <span
-                                  className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                                    req.status === 'approved'
-                                      ? 'bg-emerald-500/20 text-emerald-300'
-                                      : req.status === 'rejected'
-                                      ? 'bg-[#ED101C]/20 text-[#FF6B74]'
-                                      : 'bg-amber-500/20 text-amber-300'
-                                  }`}
-                                >
-                                  {req.status === 'approved'
-                                    ? '✓ Autorizado e Liberado no Portal'
-                                    : req.status === 'rejected'
-                                    ? 'Devolvido p/ Correção'
-                                    : '⏳ Aguardando sua Autorização'}
-                                </span>
-                              </div>
-                              <p className="text-xs text-white/65 mt-1">
-                                Solicitado em {req.requestedAt} • Módulos: {req.modulosConcluidos}/11 • Frequência: {req.frequenciaPct}% • Prova Final: {req.notaProvaPct}%
-                              </p>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setEditingCertReq(
-                                    isEditing
-                                      ? null
-                                      : {
-                                          id: req.id,
-                                          nome: req.studentName,
-                                          cpf: req.studentCpf,
-                                        }
-                                  )
-                                }
-                                className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>Conferir / Editar Nome</span>
-                              </button>
-
-                              {req.status !== 'approved' && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleApproveCertRequest(req)}
-                                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Autorizar Certificado ✓</span>
-                                </button>
-                              )}
-
-                              {req.status === 'pending' && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleRejectCertRequest(req)}
-                                  className="px-3 py-2 rounded-xl bg-[#ED101C]/20 hover:bg-[#ED101C] border border-[#ED101C]/50 text-[#FF6B74] hover:text-white text-xs font-bold inline-flex items-center gap-1"
-                                >
-                                  <XCircle className="w-3.5 h-3.5" />
-                                  <span>Recusar</span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Edição Rápida de Nome/CPF antes de Autorizar */}
-                          {isEditing && (
-                            <div className="pt-3 border-t border-white/10 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-                              <div className="sm:col-span-5">
-                                <label className="block text-[11px] font-bold text-white/70 mb-1">
-                                  Corrigir Nome Oficial no Diploma
-                                </label>
-                                <input
-                                  type="text"
-                                  value={editingCertReq.nome}
-                                  onChange={(e) =>
-                                    setEditingCertReq({ ...editingCertReq, nome: e.target.value })
-                                  }
-                                  className="w-full bg-[#0A0B0F] border border-white/20 rounded-xl px-3 py-2 text-xs sm:text-sm text-white font-bold uppercase"
-                                />
-                              </div>
-                              <div className="sm:col-span-3">
-                                <label className="block text-[11px] font-bold text-white/70 mb-1">
-                                  Corrigir CPF
-                                </label>
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  maxLength={14}
-                                  placeholder="000.000.000-00"
-                                  value={editingCertReq.cpf}
-                                  onChange={(e) =>
-                                    setEditingCertReq({
-                                      ...editingCertReq,
-                                      cpf: formatCpfInput(e.target.value),
-                                    })
-                                  }
-                                  className="w-full bg-[#0A0B0F] border border-white/20 rounded-xl px-3 py-2 text-xs sm:text-sm text-white font-mono"
-                                />
-                              </div>
-                              <div className="sm:col-span-4 flex gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleApproveCertRequest(
-                                      req,
-                                      editingCertReq.nome,
-                                      editingCertReq.cpf
-                                    )
-                                  }
-                                  className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold"
-                                >
-                                  Salvar e Autorizar ✓
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setEditingCertReq(null)}
-                                  className="px-3 py-2 rounded-xl bg-white/10 text-white text-xs font-bold"
-                                >
-                                  Cancelar
-                                </button>
-                              </div>
-                            </div>
+                          <SubIcon className="w-4 h-4 shrink-0" />
+                          <span className="sm:hidden truncate">{sub.short}</span>
+                          <span className="hidden sm:inline truncate">{sub.label}</span>
+                          {sub.badge && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-extrabold leading-none ${
+                                isActive
+                                  ? 'bg-white/20 text-white'
+                                  : sub.badgeRed
+                                  ? 'bg-[#ED101C] text-white'
+                                  : 'bg-white/10 text-white/75'
+                              }`}
+                            >
+                              {sub.badge}
+                            </span>
                           )}
-                        </div>
+                        </button>
                       );
                     })}
                   </div>
+                </div>
+
+                {/* =========================================================
+                    SUB-ABA 1: SOLICITAÇÕES DE LIBERAÇÃO DE CERTIFICADO
+                ========================================================= */}
+                {certSubTab === 'solicitacoes' && (
+                  <div className="admin-glass-card rounded-3xl p-4 sm:p-6 space-y-5">
+                    <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-white/10">
+                      <div className="flex items-center gap-3">
+                        <span className="w-10 h-10 rounded-xl bg-[#ED101C]/15 border border-[#ED101C]/40 flex items-center justify-center shrink-0">
+                          <ShieldCheck className="w-5 h-5 text-[#FF5A65]" />
+                        </span>
+                        <div>
+                          <span className="text-[10.5px] font-mono font-bold uppercase tracking-wider text-[#FF6B74] block">
+                            Conferência do Diretor • APH 200h
+                          </span>
+                          <h2 className="font-display font-extrabold text-base sm:text-lg text-white">
+                            Solicitações de Liberação ({certRequests.length})
+                          </h2>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {[
+                          { id: 'todas', label: `Todas (${certRequests.length})` },
+                          { id: 'pending', label: `Pendentes (${pendingCertRequests.length})` },
+                          { id: 'approved', label: `Liberadas (${approvedList.length})` },
+                          { id: 'rejected', label: `Devolvidas (${rejectedList.length})` },
+                        ].map((tab) => (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setCertFilter(tab.id)}
+                            className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all ${
+                              certFilter === tab.id
+                                ? 'bg-[#ED101C] border-[#ED101C] text-white'
+                                : 'bg-[#090B10] border-white/10 text-white/60 hover:text-white'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {filteredCertRequests.length === 0 ? (
+                      <div className="p-8 rounded-2xl bg-[#090B10] border border-dashed border-white/15 flex flex-col sm:flex-row items-center justify-center gap-3 text-center sm:text-left">
+                        <Award className="w-6 h-6 text-white/35 shrink-0" />
+                        <div>
+                          <strong className="text-sm text-white block">
+                            Nenhuma solicitação neste filtro
+                          </strong>
+                          <span className="text-xs text-white/50">
+                            Quando um aluno concluir os requisitos de 200h e solicitar o diploma, a conferência aparecerá aqui.
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="rounded-2xl bg-[#090B10] border border-white/10 divide-y divide-white/[0.06] overflow-hidden">
+                        {filteredCertRequests.map((req) => {
+                          const isEditing = editingCertReq?.id === req.id;
+                          const displayName = isEditing ? editingCertReq.nome : req.studentName;
+                          const displayCpf = isEditing ? editingCertReq.cpf : req.studentCpf;
+                          const initials = (displayName || 'AL')
+                            .trim()
+                            .split(/\s+/)
+                            .slice(0, 2)
+                            .map((w) => w[0])
+                            .join('')
+                            .toUpperCase();
+                          const stripeCls =
+                            req.status === 'approved'
+                              ? 'border-l-emerald-400'
+                              : req.status === 'rejected'
+                              ? 'border-l-[#ED101C]'
+                              : 'border-l-amber-400';
+
+                          return (
+                            <div
+                              key={req.id}
+                              className={`p-4 sm:p-5 border-l-[3px] ${stripeCls} hover:bg-white/[0.02] space-y-3.5 transition-colors`}
+                            >
+                              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+                                <div className="flex items-start sm:items-center gap-3 min-w-0">
+                                  <span className="w-9 h-9 rounded-xl bg-white/[0.05] border border-white/10 text-xs font-extrabold text-white flex items-center justify-center shrink-0">
+                                    {initials}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <strong className="text-sm text-white truncate">
+                                        {req.studentName}
+                                      </strong>
+                                      <span className="font-mono text-[11px] text-white/55">
+                                        {req.studentCpf}
+                                      </span>
+                                      <span
+                                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold border ${
+                                          req.status === 'approved'
+                                            ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
+                                            : req.status === 'rejected'
+                                            ? 'bg-[#ED101C]/15 border-[#ED101C]/40 text-[#FF6B74]'
+                                            : 'bg-amber-500/12 border-amber-400/35 text-amber-300'
+                                        }`}
+                                      >
+                                        {req.status === 'approved'
+                                          ? '✓ Liberado no Portal'
+                                          : req.status === 'rejected'
+                                          ? 'Devolvido'
+                                          : '⏳ Aguardando'}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] font-mono text-white/50 mt-1">
+                                      Solicitado em {req.requestedAt} • Módulos: {req.modulosConcluidos}/11 • Freq.: {req.frequenciaPct}% • Prova: {req.notaProvaPct}%
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                  {/* Botão compacto solicitado para ver exatamente como o certificado sairá */}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPreviewCertReq({
+                                        req,
+                                        studentName: displayName,
+                                        studentCpf: displayCpf,
+                                        periodStart: certEditor.periodStart,
+                                        periodEnd: certEditor.periodEnd,
+                                        issueDate: certEditor.issueDate,
+                                      })
+                                    }
+                                    className="px-3 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/15 border border-white/15 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                                    title="Pré-visualizar certificado Frente e Verso deste aluno"
+                                  >
+                                    <Eye className="w-3.5 h-3.5 text-[#FF5A65]" />
+                                    <span>Ver Certificado</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setEditingCertReq(
+                                        isEditing
+                                          ? null
+                                          : {
+                                              id: req.id,
+                                              nome: req.studentName,
+                                              cpf: req.studentCpf,
+                                            }
+                                      )
+                                    }
+                                    className="px-3 py-1.5 rounded-xl bg-white/[0.04] hover:bg-white/10 border border-white/10 text-white/85 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                    <span>Editar Nome/CPF</span>
+                                  </button>
+
+                                  {req.status !== 'approved' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleApproveCertRequest(req)}
+                                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition-colors"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                      <span>Autorizar ✓</span>
+                                    </button>
+                                  )}
+
+                                  {req.status === 'pending' && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRejectCertRequest(req)}
+                                      className="px-2.5 py-1.5 rounded-xl bg-white/[0.04] hover:bg-[#ED101C]/20 border border-white/10 hover:border-[#ED101C]/45 text-white/60 hover:text-[#FF6B74] text-xs font-bold inline-flex items-center gap-1 transition-colors"
+                                    >
+                                      <XCircle className="w-3.5 h-3.5" />
+                                      <span>Recusar</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Edição Rápida de Nome/CPF antes de Autorizar */}
+                              {isEditing && (
+                                <div className="pt-3 border-t border-white/10 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                                  <div className="sm:col-span-5">
+                                    <label className="block text-[11px] font-bold text-white/70 mb-1">
+                                      Nome Oficial no Diploma
+                                    </label>
+                                    <input
+                                      type="text"
+                                      value={editingCertReq.nome}
+                                      onChange={(e) =>
+                                        setEditingCertReq({ ...editingCertReq, nome: e.target.value })
+                                      }
+                                      className="w-full bg-[#11131C] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2 text-xs sm:text-sm text-white font-bold uppercase focus:outline-none"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-3">
+                                    <label className="block text-[11px] font-bold text-white/70 mb-1">
+                                      CPF
+                                    </label>
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      maxLength={14}
+                                      placeholder="000.000.000-00"
+                                      value={editingCertReq.cpf}
+                                      onChange={(e) =>
+                                        setEditingCertReq({
+                                          ...editingCertReq,
+                                          cpf: formatCpfInput(e.target.value),
+                                        })
+                                      }
+                                      className="w-full bg-[#11131C] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2 text-xs sm:text-sm text-white font-mono focus:outline-none"
+                                    />
+                                  </div>
+                                  <div className="sm:col-span-4 flex gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleApproveCertRequest(
+                                          req,
+                                          editingCertReq.nome,
+                                          editingCertReq.cpf
+                                        )
+                                      }
+                                      className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold transition-colors"
+                                    >
+                                      Salvar e Autorizar ✓
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingCertReq(null)}
+                                      className="px-3 py-2 rounded-xl bg-white/[0.07] hover:bg-white/15 text-white text-xs font-bold transition-colors"
+                                    >
+                                      Cancelar
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* =========================================================
+                    SUB-ABA 2: EMISSOR DIRETO (EXIBIDO APENAS QUANDO CLICADO!)
+                ========================================================= */}
+                {certSubTab === 'emissor' && (
+                  <div className="admin-glass-card rounded-3xl p-4 sm:p-6 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/10">
+                      <div className="flex items-center gap-3">
+                        <span className="w-10 h-10 rounded-xl bg-[#ED101C]/15 border border-[#ED101C]/40 flex items-center justify-center shrink-0">
+                          <Award className="w-5 h-5 text-[#FF5A65]" />
+                        </span>
+                        <div>
+                          <span className="text-[10.5px] font-mono font-bold uppercase tracking-wider text-[#FF6B74] block">
+                            Impressão na Escola / 2ª Via Manual
+                          </span>
+                          <h3 className="font-display font-extrabold text-base sm:text-lg text-white">
+                            Emissor Direto — Certificado Oficial Frente e Verso (200h)
+                          </h3>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCertSubTab('solicitacoes')}
+                        className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/10 border border-white/10 text-xs font-bold text-white/75 hover:text-white inline-flex items-center gap-1.5"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                        <span>Voltar para Liberações</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-[#090B10] border border-white/10 p-4 rounded-2xl">
+                      <div className="lg:col-span-2">
+                        <label className="block text-[11px] font-bold uppercase text-white/65 mb-1">
+                          Nome no Diploma
+                        </label>
+                        <input
+                          type="text"
+                          value={certEditor.studentName}
+                          onChange={(e) =>
+                            setCertEditor({ ...certEditor, studentName: e.target.value })
+                          }
+                          className="w-full bg-[#141722] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2.5 text-xs sm:text-sm text-white font-bold focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase text-white/65 mb-1">
+                          CPF
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={14}
+                          placeholder="000.000.000-00"
+                          value={certEditor.studentCpf}
+                          onChange={(e) =>
+                            setCertEditor({ ...certEditor, studentCpf: formatCpfInput(e.target.value) })
+                          }
+                          className="w-full bg-[#141722] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2.5 text-xs sm:text-sm text-white font-mono focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase text-white/65 mb-1">
+                          Período
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <input
+                            type="text"
+                            value={certEditor.periodStart}
+                            onChange={(e) =>
+                              setCertEditor({ ...certEditor, periodStart: e.target.value })
+                            }
+                            className="w-full bg-[#141722] border border-white/15 rounded-lg px-2 py-2.5 text-xs text-white"
+                          />
+                          <input
+                            type="text"
+                            value={certEditor.periodEnd}
+                            onChange={(e) =>
+                              setCertEditor({ ...certEditor, periodEnd: e.target.value })
+                            }
+                            className="w-full bg-[#141722] border border-white/15 rounded-lg px-2 py-2.5 text-xs text-white"
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase text-white/65 mb-1">
+                          Data de Emissão
+                        </label>
+                        <input
+                          type="text"
+                          value={certEditor.issueDate}
+                          onChange={(e) => setCertEditor({ ...certEditor, issueDate: e.target.value })}
+                          className="w-full bg-[#141722] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
+                        />
+                      </div>
+                    </div>
+
+                    <OfficialCertificateViewer
+                      studentName={certEditor.studentName}
+                      studentCpf={certEditor.studentCpf}
+                      periodStart={certEditor.periodStart}
+                      periodEnd={certEditor.periodEnd}
+                      issueDate={certEditor.issueDate}
+                      defaultTab="ambos"
+                      showPrintButton={true}
+                    />
+                  </div>
                 )}
               </div>
-
-              {/* BLOCO 2: EMISSOR OFICIAL DIRETO (FRENTE E VERSO 200H) */}
-              <div className="admin-glass-card rounded-3xl p-5 sm:p-6 space-y-5">
-                <div>
-                  <h3 className="font-display font-extrabold text-lg text-white">
-                    Emissor Direto — Certificado Oficial Frente e Verso (200h)
-                  </h3>
-                  <p className="text-xs text-white/60">
-                    Preencha ou ajuste os campos abaixo para visualizar ou imprimir qualquer diploma em folha A4 limpa (ideal para 2ª via ou impressão física).
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 bg-[#090B10] border border-white/10 p-4 rounded-2xl">
-                  <div className="lg:col-span-2">
-                    <label className="block text-[11px] font-bold uppercase text-white/65 mb-1">
-                      Nome no Diploma
-                    </label>
-                    <input
-                      type="text"
-                      value={certEditor.studentName}
-                      onChange={(e) =>
-                        setCertEditor({ ...certEditor, studentName: e.target.value })
-                      }
-                      className="w-full bg-[#141722] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2.5 text-xs sm:text-sm text-white font-bold focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase text-white/65 mb-1">
-                      CPF
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={14}
-                      placeholder="000.000.000-00"
-                      value={certEditor.studentCpf}
-                      onChange={(e) =>
-                        setCertEditor({ ...certEditor, studentCpf: formatCpfInput(e.target.value) })
-                      }
-                      className="w-full bg-[#141722] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2.5 text-xs sm:text-sm text-white font-mono focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase text-white/65 mb-1">
-                      Período
-                    </label>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <input
-                        type="text"
-                        value={certEditor.periodStart}
-                        onChange={(e) =>
-                          setCertEditor({ ...certEditor, periodStart: e.target.value })
-                        }
-                        className="w-full bg-[#141722] border border-white/15 rounded-lg px-2 py-2.5 text-xs text-white"
-                      />
-                      <input
-                        type="text"
-                        value={certEditor.periodEnd}
-                        onChange={(e) =>
-                          setCertEditor({ ...certEditor, periodEnd: e.target.value })
-                        }
-                        className="w-full bg-[#141722] border border-white/15 rounded-lg px-2 py-2.5 text-xs text-white"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold uppercase text-white/65 mb-1">
-                      Data de Emissão
-                    </label>
-                    <input
-                      type="text"
-                      value={certEditor.issueDate}
-                      onChange={(e) => setCertEditor({ ...certEditor, issueDate: e.target.value })}
-                      className="w-full bg-[#141722] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2.5 text-xs text-white focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <OfficialCertificateViewer
-                  studentName={certEditor.studentName}
-                  studentCpf={certEditor.studentCpf}
-                  periodStart={certEditor.periodStart}
-                  periodEnd={certEditor.periodEnd}
-                  issueDate={certEditor.issueDate}
-                  defaultTab="ambos"
-                  showPrintButton={true}
-                />
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* =================================================================
               ABA 8: CONFIGURAÇÕES DO ADMINISTRADOR (CENTRALIZADA E PREMIUM!)
@@ -6384,7 +7255,7 @@ export default function AdminDashboard() {
         </main>
       </div>
 
-      {/* MODAL DE PRONTUÁRIO COMPLETO DO ALUNO (COCKPIT INDIVIDUAL + SENHA + ATALHOS) */}
+      {/* MODAL DE PRONTUÁRIO EXECUTIVO DO ALUNO (ORGANIZADO EM 2 ABAS: RESUMO E SEGURANÇA) */}
       {dossierStudent && (() => {
         const currentDossier = students.find((st) => st.id === dossierStudent.id) || dossierStudent;
         const initials = (currentDossier.nome || 'AL')
@@ -6396,10 +7267,11 @@ export default function AdminDashboard() {
           .toUpperCase();
         const isApto = (currentDossier.progressoPct || 0) >= 100 && (currentDossier.frequenciaPct || 0) >= 75;
         const pwdStatus = validateStrongPassword(dossierPwdDraft);
+        const dossierPresence = getPresenceStatusInfo(currentDossier.id, livePresenceMap, presenceClock);
 
         return (
           <div
-            className="fixed inset-0 z-[95] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
+            className="fixed inset-0 z-[95] bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
             role="dialog"
             aria-modal="true"
             aria-label="Prontuário completo do aluno"
@@ -6407,235 +7279,331 @@ export default function AdminDashboard() {
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="admin-tab-enter w-full max-w-2xl my-auto rounded-3xl bg-[#0D0F16] border border-[#ED101C]/50 shadow-[0_24px_75px_rgba(0,0,0,0.92),0_0_40px_rgba(237,16,28,0.2)] p-5 sm:p-7 space-y-5"
+              className="admin-tab-enter w-full max-w-xl my-auto rounded-3xl bg-[#0D0F16] border border-white/15 shadow-[0_24px_75px_rgba(0,0,0,0.94)] overflow-hidden"
             >
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex items-center gap-4 min-w-0">
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-[#ED101C] to-[#7D060D] border-2 border-[#FF7A83]/60 text-white text-lg font-display font-extrabold flex items-center justify-center shrink-0 shadow-[0_0_24px_rgba(237,16,28,0.35)]">
-                    {initials}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2.5 py-0.5 rounded-full bg-[#ED101C]/20 border border-[#ED101C]/45 text-[#FF8C93] text-[10px] font-mono font-bold uppercase">
-                        Prontuário Oficial • APH 200h
-                      </span>
-                      {isApto && (
-                        <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[10px] font-bold">
-                          ★ Apto ao Certificado
+              {/* Cabeçalho Executivo Limpo */}
+              <div className="p-4 sm:p-6 bg-[#11141E] border-b border-white/10 space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className="relative w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-[#ED101C] to-[#7D060D] border border-[#FF7A83]/55 text-white text-base sm:text-lg font-display font-extrabold flex items-center justify-center shrink-0">
+                      {initials}
+                      <span
+                        className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-[#11141E] ${
+                          dossierPresence.online ? 'bg-emerald-400' : 'bg-zinc-500'
+                        }`}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                            dossierPresence.online
+                              ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-300'
+                              : 'bg-white/[0.04] border-white/10 text-white/55'
+                          }`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              dossierPresence.online ? 'bg-emerald-400 animate-pulse' : 'bg-white/35'
+                            }`}
+                          />
+                          <span>{dossierPresence.label}</span>
                         </span>
+                        {isApto && (
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px] font-bold">
+                            ★ Apto 200h
+                          </span>
+                        )}
+                      </div>
+                      <h3 className="font-display font-extrabold text-base sm:text-xl text-white mt-1 truncate">
+                        {currentDossier.nome}
+                      </h3>
+                      <span className="text-[11px] sm:text-xs text-white/55 font-mono block truncate">
+                        CPF {currentDossier.cpf} • {currentDossier.turma || 'Turma 13/02/2027'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDossierStudent(null)}
+                    className="p-2 rounded-xl bg-white/[0.06] hover:bg-[#ED101C] text-white transition-colors shrink-0"
+                    aria-label="Fechar prontuário"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* 2 Sub-abas Limpas dentro do Prontuário */}
+                <div className="grid grid-cols-2 gap-1.5 bg-[#080A0F] border border-white/10 p-1 rounded-xl">
+                  {[
+                    { id: 'geral', label: 'Resumo & Ações' },
+                    { id: 'seguranca', label: 'Senha & Matrícula' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setDossierTab(tab.id)}
+                      className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+                        dossierTab === tab.id
+                          ? 'bg-[#ED101C] text-white shadow-red-glow-sm'
+                          : 'text-white/60 hover:text-white'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-4 sm:p-6 space-y-4">
+                {dossierTab === 'geral' ? (
+                  <>
+                    {/* 3 Indicadores em Faixa Única Limpa */}
+                    <div className="grid grid-cols-3 divide-x divide-white/10 rounded-2xl bg-[#090B10] border border-white/10 overflow-hidden text-center">
+                      <div className="p-3 sm:p-3.5">
+                        <span className="text-[10.5px] sm:text-[11px] text-white/50 block">
+                          Progresso 200h
+                        </span>
+                        <strong className="font-display font-extrabold text-lg sm:text-xl text-white block mt-0.5 tabular-nums">
+                          {currentDossier.progressoPct}%
+                        </strong>
+                      </div>
+                      <div className="p-3 sm:p-3.5">
+                        <span className="text-[10.5px] sm:text-[11px] text-white/50 block">
+                          Frequência
+                        </span>
+                        <strong
+                          className={`font-display font-extrabold text-lg sm:text-xl block mt-0.5 tabular-nums ${
+                            currentDossier.frequenciaPct >= 75 ? 'text-emerald-400' : 'text-amber-300'
+                          }`}
+                        >
+                          {currentDossier.frequenciaPct}%
+                        </strong>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDossierStudent(null);
+                          setSelectedFinanceStudentId(currentDossier.id);
+                          setFinanceSubTab('boletos');
+                          setActiveTab('financeiro');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="p-3 sm:p-3.5 hover:bg-white/[0.03] transition-colors"
+                        title="Ir para Parcelas 10x"
+                      >
+                        <span className="text-[10.5px] sm:text-[11px] text-white/50 block">
+                          Parcelas 10x
+                        </span>
+                        <strong
+                          className={`font-display font-extrabold text-lg sm:text-xl block mt-0.5 tabular-nums ${
+                            currentDossier.statusFinanceiro === 'Em dia'
+                              ? 'text-emerald-300'
+                              : 'text-[#FF6B74]'
+                          }`}
+                        >
+                          {currentDossier.parcelasPagas}/{currentDossier.parcelasTotal}
+                        </strong>
+                      </button>
+                    </div>
+
+                    {/* Dados Cadastrais & Contato */}
+                    <div className="rounded-2xl bg-[#090B10] border border-white/10 divide-y divide-white/[0.06] text-xs">
+                      <div className="px-4 py-3 flex items-center justify-between gap-3">
+                        <span className="text-white/50 shrink-0">E-mail de acesso</span>
+                        <strong className="text-white font-semibold truncate text-right">
+                          {currentDossier.email || 'Não informado'}
+                        </strong>
+                      </div>
+                      <div className="px-4 py-3 flex items-center justify-between gap-3">
+                        <span className="text-white/50 shrink-0">WhatsApp</span>
+                        <a
+                          href={getStudentWhatsAppUrl(
+                            currentDossier.telefone,
+                            `Olá ${currentDossier.nome}! Aqui é a Coordenação da BLACK Treinamentos (Curso APH 200h).`
+                          )}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-emerald-300 hover:underline font-mono font-bold inline-flex items-center gap-1.5"
+                        >
+                          <Phone className="w-3.5 h-3.5" />
+                          <span>{currentDossier.telefone}</span>
+                        </a>
+                      </div>
+                      <div className="px-4 py-3 flex items-center justify-between gap-3">
+                        <span className="text-white/50 shrink-0">Data de matrícula</span>
+                        <strong className="text-white/85 font-mono">
+                          {currentDossier.dataMatricula || '13/02/2027'}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {/* Ações Executivas Unificadas BLACK */}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDossierStudent(null);
+                          setSelectedFinanceStudentId(currentDossier.id);
+                          setFinanceSubTab('boletos');
+                          setActiveTab('financeiro');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="px-3.5 py-2.5 rounded-xl bg-[#090B10] hover:bg-white/[0.06] border border-white/10 hover:border-emerald-500/45 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-all"
+                      >
+                        <CreditCard className="w-4 h-4 text-emerald-400" />
+                        <span>Financeiro 10x</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDossierStudent(null);
+                          setNoticeTargetMode('selected');
+                          setSelectedNoticeStudentIds([currentDossier.id]);
+                          setActiveTab('comunicados');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="px-3.5 py-2.5 rounded-xl bg-[#090B10] hover:bg-white/[0.06] border border-white/10 hover:border-[#ED101C]/45 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-all"
+                      >
+                        <Megaphone className="w-4 h-4 text-[#FF5A65]" />
+                        <span>Enviar Aviso</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDossierStudent(null);
+                          setCertEditor((prev) => ({
+                            ...prev,
+                            studentName: currentDossier.nome,
+                            studentCpf: currentDossier.cpf,
+                          }));
+                          setCertSubTab('emissor');
+                          setActiveTab('certificados');
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }}
+                        className="px-3.5 py-2.5 rounded-xl bg-[#090B10] hover:bg-white/[0.06] border border-white/10 hover:border-amber-400/45 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-all"
+                      >
+                        <Award className="w-4 h-4 text-amber-300" />
+                        <span>Diploma 200h</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDossierStudent(null);
+                          setEditingStudent({ ...currentDossier });
+                        }}
+                        className="px-3.5 py-2.5 rounded-xl bg-[#090B10] hover:bg-white/[0.06] border border-white/10 hover:border-white/30 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-all"
+                      >
+                        <Edit3 className="w-4 h-4 text-white/75" />
+                        <span>Editar Dados</span>
+                      </button>
+                    </div>
+
+                    <div className="pt-2 border-t border-white/10 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDossierStudent(null);
+                          setDeleteTargetStudent(currentDossier);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-white/[0.03] hover:bg-[#ED101C]/20 border border-white/10 hover:border-[#ED101C]/50 text-white/55 hover:text-[#FF8C93] text-[11px] font-bold inline-flex items-center gap-1.5 transition-all"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Excluir Matrícula</span>
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Aba 2: Redefinir Senha de Acesso pelo Admin */}
+                    <div className="p-4 rounded-2xl bg-[#090B10] border border-white/10 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-white inline-flex items-center gap-1.5">
+                          <KeyRound className="w-3.5 h-3.5 text-[#FF5A65]" />
+                          <span>Redefinir Senha de Acesso</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cpfDigits =
+                              String(currentDossier.cpf || '').replace(/\D/g, '').slice(-4) || '2027';
+                            setDossierPwdDraft(`Black@${cpfDigits}`);
+                          }}
+                          className="text-[11px] font-bold text-[#FF6B74] hover:text-white underline"
+                        >
+                          Gerar senha forte
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-white/50">
+                        Mínimo de 6 dígitos, 1 letra maiúscula e 1 caractere especial.
+                      </p>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        <input
+                          type="text"
+                          value={dossierPwdDraft}
+                          onChange={(e) => setDossierPwdDraft(e.target.value)}
+                          placeholder="Ex: Black@3900"
+                          className="flex-1 bg-[#141722] border border-white/15 focus:border-[#ED101C] rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white font-mono focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          disabled={!pwdStatus.valid}
+                          onClick={() => {
+                            saveCustomStudentPassword(currentDossier.id, dossierPwdDraft);
+                            showToast(
+                              `Nova senha definida para ${currentDossier.nome}: ${dossierPwdDraft.trim()} ✓`
+                            );
+                            setDossierPwdDraft('');
+                          }}
+                          className="px-4 py-2 rounded-xl bg-[#ED101C] hover:bg-[#C80B15] disabled:opacity-40 text-white text-xs font-bold shrink-0 transition-all"
+                        >
+                          Aplicar Senha
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Zona de Exclusão Segura da Matrícula */}
+                    <div className="p-4 rounded-2xl bg-[#090B10] border border-white/10 flex flex-wrap items-center justify-between gap-3">
+                      {confirmRemoveStudentId === currentDossier.id ? (
+                        <div className="w-full flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs text-[#FF8C93] font-bold">
+                            Confirmar remoção permanente deste aluno?
+                          </span>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveStudent(currentDossier.id)}
+                              className="px-3.5 py-2 rounded-xl bg-[#ED101C] text-white text-xs font-extrabold"
+                            >
+                              Sim, Excluir
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRemoveStudentId(null)}
+                              className="px-3 py-2 rounded-xl bg-white/10 text-white text-xs font-bold"
+                            >
+                              Cancelar
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <span className="text-xs text-white/60">
+                            Deseja remover este aluno da turma?
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRemoveStudentId(currentDossier.id)}
+                            className="px-3.5 py-2 rounded-xl bg-[#ED101C]/15 hover:bg-[#ED101C] border border-[#ED101C]/45 text-[#FF8C93] hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Excluir Matrícula</span>
+                          </button>
+                        </>
                       )}
                     </div>
-                    <h3 className="font-display font-extrabold text-lg sm:text-xl text-white mt-1 truncate">
-                      {currentDossier.nome}
-                    </h3>
-                    <span className="text-xs text-white/60 font-mono block">
-                      CPF {currentDossier.cpf} • {currentDossier.turma || 'Turma 13/02/2027'}
-                    </span>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setDossierStudent(null)}
-                  className="p-2 rounded-xl bg-white/10 hover:bg-[#ED101C] text-white transition-colors shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* 3 Indicadores do Prontuário */}
-              <div className="grid grid-cols-3 gap-3">
-                <div className="p-3.5 rounded-2xl bg-[#141722] border border-white/10">
-                  <span className="text-[11px] text-white/55 block">Progresso 200h</span>
-                  <strong className="font-display font-extrabold text-xl text-white block mt-0.5">
-                    {currentDossier.progressoPct}%
-                  </strong>
-                </div>
-                <div className="p-3.5 rounded-2xl bg-[#141722] border border-white/10">
-                  <span className="text-[11px] text-white/55 block">Frequência</span>
-                  <strong
-                    className={`font-display font-extrabold text-xl block mt-0.5 ${
-                      currentDossier.frequenciaPct >= 75 ? 'text-emerald-400' : 'text-amber-300'
-                    }`}
-                  >
-                    {currentDossier.frequenciaPct}%
-                  </strong>
-                </div>
-                <div className="p-3.5 rounded-2xl bg-[#141722] border border-white/10">
-                  <span className="text-[11px] text-white/55 block">Parcelas 10x</span>
-                  <strong
-                    className={`font-display font-extrabold text-xl block mt-0.5 ${
-                      currentDossier.statusFinanceiro === 'Em dia' ? 'text-emerald-300' : 'text-[#FF6B74]'
-                    }`}
-                  >
-                    {currentDossier.parcelasPagas}/{currentDossier.parcelasTotal}
-                  </strong>
-                </div>
-              </div>
-
-              {/* Contato + Atalhos Rápidos */}
-              <div className="p-4 rounded-2xl bg-[#12141E] border border-white/10 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                  <span className="text-white/50 block">E-mail de Acesso</span>
-                  <strong className="text-white font-semibold block mt-0.5 break-all">
-                    {currentDossier.email || 'Não informado'}
-                  </strong>
-                </div>
-                <div>
-                  <span className="text-white/50 block">WhatsApp / Matrícula</span>
-                  <strong className="text-white font-semibold block mt-0.5">
-                    {currentDossier.telefone} • Desde {currentDossier.dataMatricula || '13/02/2027'}
-                  </strong>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDossierStudent(null);
-                    setSelectedFinanceStudentId(currentDossier.id);
-                    setFinanceSubTab('boletos');
-                    setActiveTab('financeiro');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="p-3 rounded-xl bg-emerald-500/15 hover:bg-emerald-600 border border-emerald-500/40 text-emerald-300 hover:text-white text-xs font-bold flex flex-col items-center gap-1.5 transition-all"
-                >
-                  <CreditCard className="w-4 h-4" />
-                  <span>Financeiro 10x</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDossierStudent(null);
-                    setNoticeTargetMode('selected');
-                    setSelectedNoticeStudentIds([currentDossier.id]);
-                    setActiveTab('comunicados');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="p-3 rounded-xl bg-sky-500/15 hover:bg-sky-600 border border-sky-400/40 text-sky-300 hover:text-white text-xs font-bold flex flex-col items-center gap-1.5 transition-all"
-                >
-                  <Megaphone className="w-4 h-4" />
-                  <span>Aviso Exclusivo</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDossierStudent(null);
-                    setCertEditor((prev) => ({
-                      ...prev,
-                      studentName: currentDossier.nome,
-                      studentCpf: currentDossier.cpf,
-                    }));
-                    setActiveTab('certificados');
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                  className="p-3 rounded-xl bg-amber-500/15 hover:bg-[#ED101C] border border-amber-400/40 hover:border-[#ED101C] text-amber-300 hover:text-white text-xs font-bold flex flex-col items-center gap-1.5 transition-all"
-                >
-                  <Award className="w-4 h-4" />
-                  <span>Diploma 200h</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDossierStudent(null);
-                    setEditingStudent({ ...currentDossier });
-                  }}
-                  className="p-3 rounded-xl bg-white/[0.06] hover:bg-white/15 border border-white/15 text-white text-xs font-bold flex flex-col items-center gap-1.5 transition-all"
-                >
-                  <Edit3 className="w-4 h-4" />
-                  <span>Corrigir Dados</span>
-                </button>
-              </div>
-
-              {/* Redefinir Senha de Acesso pelo Admin */}
-              <div className="p-4 rounded-2xl bg-[#12141E] border border-white/10 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-white inline-flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5 text-[#FF5A65]" />
-                    <span>Redefinir Senha de Acesso do Aluno</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const cpfDigits = String(currentDossier.cpf || '').replace(/\D/g, '').slice(-4) || '2027';
-                      setDossierPwdDraft(`Black@${cpfDigits}`);
-                    }}
-                    className="text-[11px] font-bold text-[#FF6B74] hover:text-white underline"
-                  >
-                    Gerar senha padrão forte
-                  </button>
-                </div>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="text"
-                    value={dossierPwdDraft}
-                    onChange={(e) => setDossierPwdDraft(e.target.value)}
-                    placeholder="Ex: Black@3900 (6+ dígitos, 1 maiúscula e 1 especial)"
-                    className="flex-1 bg-[#090B10] border border-white/15 focus:border-[#ED101C] rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white font-mono focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    disabled={!pwdStatus.valid}
-                    onClick={() => {
-                      saveCustomStudentPassword(currentDossier.id, dossierPwdDraft);
-                      showToast(`Nova senha definida para ${currentDossier.nome}: ${dossierPwdDraft.trim()} ✓`);
-                      setDossierPwdDraft('');
-                    }}
-                    className="px-4 py-2 rounded-xl bg-[#ED101C] hover:bg-[#C80B15] disabled:opacity-45 text-white text-xs font-bold shrink-0 transition-all"
-                  >
-                    Aplicar Nova Senha
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-white/10">
-                {currentDossier.id !== 'demo-student-001' ? (
-                  confirmRemoveStudentId === currentDossier.id ? (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveStudent(currentDossier.id)}
-                        className="px-3.5 py-2 rounded-xl bg-[#ED101C] text-white text-xs font-extrabold"
-                      >
-                        Confirmar Exclusão
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmRemoveStudentId(null)}
-                        className="px-3 py-2 rounded-xl bg-white/10 text-white text-xs font-bold"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmRemoveStudentId(currentDossier.id)}
-                      className="px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-[#ED101C]/20 border border-white/10 hover:border-[#ED101C]/50 text-white/65 hover:text-[#FF8C93] text-xs font-bold inline-flex items-center gap-1.5 transition-all"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Remover Matrícula</span>
-                    </button>
-                  )
-                ) : (
-                  <span className="text-[11px] text-white/45 font-mono">
-                    Matrícula principal de demonstração
-                  </span>
+                  </>
                 )}
-
-                <a
-                  href={getStudentWhatsAppUrl(
-                    currentDossier.telefone,
-                    `Olá ${currentDossier.nome}! Aqui é a Coordenação da BLACK Treinamentos (Curso APH 200h).`
-                  )}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-4 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-600 border border-emerald-500/40 text-emerald-300 hover:text-white text-xs font-bold inline-flex items-center gap-1.5 transition-all"
-                  title={`Chamar ${currentDossier.nome} no WhatsApp (${currentDossier.telefone})`}
-                >
-                  <Phone className="w-3.5 h-3.5" />
-                  <span>Chamar no WhatsApp</span>
-                </a>
               </div>
             </div>
           </div>
@@ -7042,9 +8010,160 @@ export default function AdminDashboard() {
           </div>
         );
       })()}
+
+      {/* MODAL EXECUTIVO: PRÉ-VISUALIZAÇÃO DO CERTIFICADO NA SOLICITAÇÃO */}
+      {previewCertReq && (
+        <div
+          className="fixed inset-0 z-[92] bg-black/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+          onClick={() => setPreviewCertReq(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-5xl rounded-3xl bg-[#0D0F16] border border-white/15 overflow-hidden shadow-2xl my-auto"
+          >
+            <div className="px-4 sm:px-6 py-4 bg-[#121520] border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-[#ED101C]/15 border border-[#ED101C]/40 flex items-center justify-center shrink-0">
+                  <Award className="w-4 h-4 text-[#FF5A65]" />
+                </span>
+                <div className="min-w-0">
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#FF6B74] block">
+                    Pré-visualização Oficial Frente e Verso (200h)
+                  </span>
+                  <strong className="text-sm sm:text-base text-white truncate block">
+                    {previewCertReq.studentName} • {previewCertReq.studentCpf}
+                  </strong>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {previewCertReq.req?.status !== 'approved' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleApproveCertRequest(
+                        previewCertReq.req,
+                        previewCertReq.studentName,
+                        previewCertReq.studentCpf
+                      );
+                      setPreviewCertReq(null);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Autorizar Certificado ✓</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewCertReq(null)}
+                  className="p-2 rounded-xl bg-white/[0.06] hover:bg-[#ED101C] text-white transition-colors"
+                  aria-label="Fechar pré-visualização"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 sm:p-6 max-h-[82vh] overflow-y-auto bg-[#07080D]">
+              <OfficialCertificateViewer
+                studentName={previewCertReq.studentName}
+                studentCpf={previewCertReq.studentCpf}
+                periodStart={previewCertReq.periodStart}
+                periodEnd={previewCertReq.periodEnd}
+                issueDate={previewCertReq.issueDate}
+                defaultTab="ambos"
+                showPrintButton={true}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* GAVETA DE MENU COMPLETO NO MOBILE ("Mais" — Aulas, Comunicados, Certificados e Perfil) */}
+      {mobileMoreOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-[55] bg-black/75 backdrop-blur-sm flex items-end"
+          onClick={() => setMobileMoreOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full bg-[#0D0F16] border-t border-white/15 rounded-t-3xl p-4 pb-24 space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between px-1 pb-2 border-b border-white/10">
+              <div className="flex items-center gap-2.5">
+                {adminProfile.avatarUrl ? (
+                  <img
+                    src={adminProfile.avatarUrl}
+                    alt={adminProfile.nome}
+                    className="w-9 h-9 rounded-full object-cover border border-[#ED101C]/70"
+                  />
+                ) : (
+                  <span className="w-9 h-9 rounded-full bg-[#ED101C] text-white text-xs font-extrabold flex items-center justify-center">
+                    {adminInitials}
+                  </span>
+                )}
+                <div>
+                  <strong className="text-xs font-bold text-white block">{adminProfile.nome}</strong>
+                  <span className="text-[10.5px] text-emerald-400 font-semibold block">
+                    ● {adminProfile.cargo}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                className="p-2 rounded-xl bg-white/[0.06] text-white/70"
+                aria-label="Fechar menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {[
+                { id: 'conteudo', label: 'Aulas e PDFs', desc: '11 módulos', icon: BookOpen, badge: unreadStudentChats.length },
+                { id: 'certificados', label: 'Certificados', desc: 'Liberações 200h', icon: Award, badge: pendingCertRequests.length },
+                { id: 'comunicados', label: 'Comunicados', desc: 'Mural e avisos', icon: Megaphone, badge: 0 },
+                { id: 'perfil-admin', label: 'Meu Perfil', desc: 'Foto e dados', icon: Settings, badge: 0 },
+              ].map((item) => {
+                const ItemIcon = item.icon;
+                const isSel = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMoreOpen(false);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className={`relative p-3.5 rounded-2xl border text-left flex items-center gap-2.5 transition-all ${
+                      isSel
+                        ? 'bg-[#ED101C]/20 border-[#ED101C] text-white'
+                        : 'bg-[#141722] border-white/10 text-white/85'
+                    }`}
+                  >
+                    <ItemIcon className={`w-4 h-4 shrink-0 ${isSel ? 'text-[#FF5A65]' : 'text-white/65'}`} />
+                    <div className="min-w-0">
+                      <strong className="text-xs block truncate">{item.label}</strong>
+                      <span className="text-[10px] text-white/45 block truncate">{item.desc}</span>
+                    </div>
+                    {item.badge > 0 && (
+                      <span className="absolute top-2 right-2 min-w-[18px] h-[18px] px-1 rounded-full bg-[#ED101C] text-white text-[9.5px] font-extrabold flex items-center justify-center">
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* BARRA INFERIOR NATIVA ESTILO APP NO CELULAR / TABLET (< LG) */}
       <nav
-        className="lg:hidden fixed bottom-3 left-3 right-3 z-40 bg-[#0D0E14]/95 backdrop-blur-xl border border-[#ED101C]/45 rounded-2xl px-1.5 py-1.5 grid grid-cols-5 gap-1 shadow-[0_12px_35px_rgba(0,0,0,0.9)]"
+        className="lg:hidden fixed bottom-2.5 left-2.5 right-2.5 z-[60] bg-[#0D0E14]/95 backdrop-blur-xl border border-white/15 rounded-2xl px-1.5 py-1.5 grid grid-cols-5 gap-1 shadow-[0_12px_35px_rgba(0,0,0,0.92)]"
         aria-label="Navegação rápida mobile do Administrador"
       >
         {[
@@ -7052,16 +8171,16 @@ export default function AdminDashboard() {
           { id: 'alunos', label: 'Alunos', icon: Users },
           { id: 'presenca', label: 'Presença', icon: CalendarCheck, badge: pendingJustifications.length },
           { id: 'financeiro', label: 'Boletos', icon: CreditCard, badge: openInstallmentsCount },
-          { id: 'comunicados', label: 'Avisos', icon: Megaphone },
         ].map((tab) => {
           const Icon = tab.icon;
-          const active = activeTab === tab.id;
+          const active = activeTab === tab.id && !mobileMoreOpen;
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => {
                 setActiveTab(tab.id);
+                setMobileMoreOpen(false);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}
               className={`relative flex flex-col items-center justify-center py-1 rounded-xl transition-colors ${
@@ -7080,6 +8199,26 @@ export default function AdminDashboard() {
             </button>
           );
         })}
+
+        <button
+          type="button"
+          onClick={() => setMobileMoreOpen((v) => !v)}
+          className={`relative flex flex-col items-center justify-center py-1 rounded-xl transition-colors ${
+            mobileMoreOpen || ['conteudo', 'comunicados', 'certificados', 'perfil-admin'].includes(activeTab)
+              ? 'text-[#ED101C] bg-[#ED101C]/12'
+              : 'text-white/65'
+          }`}
+        >
+          <div className="relative">
+            <Menu className="w-4 h-4" />
+            {(unreadStudentChats.length + pendingCertRequests.length) > 0 && (
+              <span className="absolute -top-1.5 -right-2.5 min-w-[14px] h-[14px] px-1 rounded-full bg-[#ED101C] text-white text-[9px] font-extrabold flex items-center justify-center">
+                {unreadStudentChats.length + pendingCertRequests.length}
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] font-bold mt-0.5 leading-none">Menu</span>
+        </button>
       </nav>
     </div>
   );

@@ -1,20 +1,19 @@
 /**
  * ============================================================================
- * COFRE LOCAL DE ARQUIVOS (IndexedDB) — BOLETOS PDF & ATESTADOS (FOTOS/PDFs)
+ * COFRE HÍBRIDO DE ARQUIVOS — SUPABASE STORAGE + INDEXEDDB FALLBACK
  * ============================================================================
- * Por que IndexedDB com ArrayBuffer?
- * - `localStorage` tem limite pequeno (~5MB) e URLs `blob:` morrem ao trocar de aba.
- * - Salvar o conteúdo binário (`ArrayBuffer`) + MIME type no IndexedDB garante
- *   compatibilidade 100% em qualquer navegador, mesmo após limpar `<input type="file">`,
- *   recarregar a página ou alternar entre Painel Admin e Portal do Aluno.
- * - Aceita PDF, PNG, JPG, JPEG, WEBP e qualquer documento de até dezenas de MB.
- * - Quando conectarmos o Supabase Storage, basta trocar estas 3 funções pelo upload
- *   no bucket do Supabase — nenhuma tela React precisa mudar!
+ * - Quando `VITE_SUPABASE_URL` e `VITE_SUPABASE_ANON_KEY` estiverem configurados
+ *   no `.env`, todo PDF/imagem enviado no Admin ou Portal do Aluno sobe direto
+ *   para o bucket oficial `black-arquivos` do Supabase Storage (com URL pública).
+ * - Também mantém cache local no IndexedDB como fallback instantâneo offline.
  */
+import { supabase, isSupabaseReady, SUPABASE_STORAGE_BUCKET } from './supabaseClient';
+import { queueSupabaseKeyPush } from './supabaseSyncService';
 
 const DB_NAME = 'black_aph_file_vault_v1';
 const STORE_NAME = 'files';
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
+const STORAGE_URL_MAP_KEY = 'black_aph_supabase_file_urls_v1';
+const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
 const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
   'image/png',
@@ -22,21 +21,48 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/webp',
 ]);
 
+function readRemoteUrlMap() {
+  try {
+    const raw = localStorage.getItem(STORAGE_URL_MAP_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRemoteUrlRecord(fileId, meta) {
+  try {
+    const map = readRemoteUrlMap();
+    map[fileId] = meta;
+    localStorage.setItem(STORAGE_URL_MAP_KEY, JSON.stringify(map));
+    queueSupabaseKeyPush(STORAGE_URL_MAP_KEY, map);
+  } catch {
+    // ignora
+  }
+}
+
+function removeRemoteUrlRecord(fileId) {
+  try {
+    const map = readRemoteUrlMap();
+    delete map[fileId];
+    localStorage.setItem(STORAGE_URL_MAP_KEY, JSON.stringify(map));
+    queueSupabaseKeyPush(STORAGE_URL_MAP_KEY, map);
+  } catch {
+    // ignora
+  }
+}
+
 function detectMimeFromMagicBytes(buffer) {
   const bytes = new Uint8Array(buffer.slice(0, 12));
-  // %PDF-
   if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
     return 'application/pdf';
   }
-  // PNG
   if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
     return 'image/png';
   }
-  // JPEG
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return 'image/jpeg';
   }
-  // WEBP (RIFF....WEBP)
   if (
     bytes[0] === 0x52 &&
     bytes[1] === 0x49 &&
@@ -76,14 +102,28 @@ function inferMimeType(name = '', rawType = '') {
   return 'application/octet-stream';
 }
 
+function resolveStorageFolder(fileId = '') {
+  if (fileId.startsWith('mat-')) return 'apostilas';
+  if (fileId.startsWith('just-')) return 'atestados';
+  if (fileId.startsWith('bol-')) return 'boletos';
+  return 'documentos';
+}
+
+function sanitizeFileName(name = 'arquivo.pdf') {
+  return String(name || 'arquivo')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9._-]/g, '_');
+}
+
 /**
- * Salva os bytes reais (ArrayBuffer) de um File/Blob (PDF ou Imagem) no IndexedDB.
+ * Salva os bytes no IndexedDB local e, quando o Supabase estiver configurado,
+ * envia automaticamente para o bucket `black-arquivos` do Supabase Storage.
  */
 export async function saveFileToVault(fileId, file) {
   if (!file || file.size > MAX_UPLOAD_BYTES) {
-    throw new Error('Arquivo excede o limite seguro de 15 MB.');
+    throw new Error('Arquivo excede o limite seguro de 25 MB.');
   }
-  // Lê os bytes imediatamente antes de qualquer reset do input file
   const buffer = await file.arrayBuffer();
   const detectedMime = detectMimeFromMagicBytes(buffer);
   const declaredMime = inferMimeType(file.name, file.type);
@@ -91,6 +131,38 @@ export async function saveFileToVault(fileId, file) {
   if (!ALLOWED_MIME_TYPES.has(mimeType)) {
     throw new Error('Formato não permitido. Envie apenas PDF, PNG, JPG ou WEBP.');
   }
+
+  // 1. Upload para Supabase Storage quando conectado
+  if (isSupabaseReady() && supabase) {
+    try {
+      const folder = resolveStorageFolder(fileId);
+      const storagePath = `${folder}/${fileId}_${sanitizeFileName(file.name)}`;
+      const { error } = await supabase.storage
+        .from(SUPABASE_STORAGE_BUCKET)
+        .upload(storagePath, buffer, {
+          contentType: mimeType,
+          upsert: true,
+        });
+
+      if (!error) {
+        const { data: pubData } = supabase.storage
+          .from(SUPABASE_STORAGE_BUCKET)
+          .getPublicUrl(storagePath);
+        if (pubData?.publicUrl) {
+          writeRemoteUrlRecord(fileId, {
+            url: pubData.publicUrl,
+            storagePath,
+            name: file.name || 'arquivo',
+            type: mimeType,
+          });
+        }
+      }
+    } catch {
+      // Fallback silencioso para cache local
+    }
+  }
+
+  // 2. Grava cache local IndexedDB (garante funcionamento imediato e offline)
   const db = await openVaultDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -109,12 +181,26 @@ export async function saveFileToVault(fileId, file) {
   });
 }
 
+export function getUploadedFileRemoteUrl(fileId) {
+  if (!fileId) return '';
+  return readRemoteUrlMap()?.[fileId]?.url || '';
+}
+
 /**
- * Recupera os bytes do IndexedDB, recria um Blob fresco com MIME correto
- * e devolve uma Object URL válida nesta aba!
+ * Retorna a URL oficial do Supabase Storage (quando disponível) ou recria Blob URL via IndexedDB.
  */
 export async function loadFileUrlFromVault(fileId) {
   if (!fileId) return null;
+
+  const remoteMeta = readRemoteUrlMap()?.[fileId];
+  if (remoteMeta?.url) {
+    return {
+      url: remoteMeta.url,
+      name: remoteMeta.name || 'arquivo',
+      type: remoteMeta.type || 'application/pdf',
+    };
+  }
+
   const db = await openVaultDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readonly');
@@ -149,6 +235,12 @@ export async function loadFileUrlFromVault(fileId) {
 export async function deleteFileFromVault(fileId) {
   if (!fileId) return;
   try {
+    const remoteMeta = readRemoteUrlMap()?.[fileId];
+    if (remoteMeta?.storagePath && isSupabaseReady() && supabase) {
+      await supabase.storage.from(SUPABASE_STORAGE_BUCKET).remove([remoteMeta.storagePath]);
+    }
+    removeRemoteUrlRecord(fileId);
+
     const db = await openVaultDB();
     await new Promise((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');

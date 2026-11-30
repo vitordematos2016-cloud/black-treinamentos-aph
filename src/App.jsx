@@ -11,7 +11,7 @@ import CoursesSection from './components/CoursesSection';
 import InstructorsShowcase from './components/InstructorsShowcase';
 import JourneyAndCertification from './components/JourneyAndCertification';
 import { BRAND_CONFIG, getWhatsAppUrl } from './data/blackData';
-import { formatPhoneInput } from './services/lmsContentService';
+import { formatPhoneInput, initSupabaseCloudSync } from './services/lmsContentService';
 import {
   initNavigationHistory,
   pushOverlayHistory,
@@ -50,6 +50,8 @@ export default function App() {
   useEffect(() => {
     currentProjectRef.current = currentProject;
   }, [currentProject]);
+
+  useEffect(() => initSupabaseCloudSync(), []);
 
   useEffect(() => {
     return initNavigationHistory({
