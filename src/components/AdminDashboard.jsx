@@ -948,7 +948,7 @@ export default function AdminDashboard({ onNavigateProject }) {
     setBatchUploadState(null);
     const notes = [];
     if (skippedInstructor > 0) {
-      notes.push(`${skippedInstructor} plano de instrutor ocultado dos alunos`);
+      notes.push(`${skippedInstructor} arquivo(s) de Brigada/Instrutor ocultado(s) dos alunos`);
     }
     if (failedCount > 0) {
       notes.push(`${failedCount} falhou`);

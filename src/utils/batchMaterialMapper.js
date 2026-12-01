@@ -109,14 +109,16 @@ const EXACT_FILE_RULES = [
   {
     match: 'manual_completo_aluno_32h',
     modulo: '11',
-    titulo: 'Material Complementar — Manual Completo do Aluno: Brigada Orgânica (32h)',
-    tipo: 'APOSTILA BÔNUS',
+    titulo: 'Manual Completo do Aluno: Brigada Orgânica (32h)',
+    tipo: 'BRIGADA 32H (OCULTO)',
+    skipStudentPublish: true,
   },
   {
     match: 'caderno_praticas_32h',
     modulo: '11',
-    titulo: 'Material Complementar — Caderno de Aulas Práticas: Brigada Orgânica (32h)',
-    tipo: 'CADERNO PRÁTICO',
+    titulo: 'Caderno de Aulas Práticas: Brigada Orgânica (32h)',
+    tipo: 'BRIGADA 32H (OCULTO)',
+    skipStudentPublish: true,
   },
   {
     match: 'plano_instrutor_32h',
@@ -165,6 +167,15 @@ export function resolveBatchMaterialTarget(file, fallbackModulo = '01') {
   const exact = EXACT_FILE_RULES.find((rule) => norm.includes(rule.match));
   if (exact) {
     return exact;
+  }
+
+  if (norm.includes('brigada')) {
+    return {
+      modulo: '11',
+      titulo: prettifyFallbackTitle(filename),
+      tipo: 'BRIGADA (OCULTO)',
+      skipStudentPublish: true,
+    };
   }
 
   const guessedModulo = inferModuleByKeywords(norm) || fallbackModulo;
