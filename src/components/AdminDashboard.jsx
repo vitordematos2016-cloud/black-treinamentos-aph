@@ -60,6 +60,7 @@ import {
 import OfficialCertificateViewer from './OfficialCertificateViewer';
 import PaymentReceiptModal, { buildReceiptCode } from './PaymentReceiptModal';
 import AdminLoginScreen from './AdminLoginScreen';
+import { resolveBatchMaterialTarget } from '../utils/batchMaterialMapper';
 import {
   KpiSparklineChart,
   RevenueProfitChart,
@@ -300,6 +301,7 @@ export default function AdminDashboard({ onNavigateProject }) {
     tipo: 'APOSTILA PDF',
     arquivoUrl: '',
   });
+  const [batchUploadState, setBatchUploadState] = useState(null);
   const [lessonComments, setLessonComments] = useState(() => loadLessonComments());
   const [chatNotifications, setChatNotifications] = useState(() => loadChatNotifications());
   const [readAdminChatIds, setReadAdminChatIds] = useState(() =>
@@ -866,9 +868,96 @@ export default function AdminDashboard({ onNavigateProject }) {
       saveCourseModules200h(next);
       setNewMaterial({ titulo: '', tipo: 'APOSTILA PDF', arquivoUrl: '' });
       showToast(`Arquivo "${file.name}" (${sizeLabel}) enviado para o Módulo ${activeMod.modulo} ✓`);
-    } catch {
-      showToast('Não foi possível salvar o arquivo localmente.', 'info');
+    } catch (err) {
+      showToast(err?.message || 'Não foi possível salvar o arquivo localmente.', 'info');
     }
+  };
+
+  const handleBatchUploadMaterials = async (fileList) => {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+
+    const groupedByModulo = {};
+    let uploadedCount = 0;
+    let skippedInstructor = 0;
+    let failedCount = 0;
+
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      setBatchUploadState({
+        current: i + 1,
+        total: files.length,
+        currentName: file.name,
+      });
+
+      const target = resolveBatchMaterialTarget(file, activeMod?.modulo || '01');
+      if (target.skipStudentPublish) {
+        skippedInstructor += 1;
+        continue;
+      }
+
+      const kb = Math.max(1, Math.round(file.size / 1024));
+      const sizeLabel = kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${kb} KB`;
+      const fileId = `mat-batch-${target.modulo}-${Date.now()}-${i}`;
+
+      try {
+        await saveFileToVault(fileId, file);
+        const remoteUrl = getUploadedFileRemoteUrl(fileId);
+        const storagePath = getUploadedFileStoragePath(fileId);
+
+        if (!groupedByModulo[target.modulo]) groupedByModulo[target.modulo] = [];
+        groupedByModulo[target.modulo].push({
+          id: `mat-${Date.now()}-${i}`,
+          titulo: target.titulo,
+          tipo: target.tipo,
+          tamanho: sizeLabel,
+          arquivoUrl: remoteUrl || '',
+          storagePath: storagePath || '',
+          arquivoFileId: fileId,
+          arquivoNome: file.name,
+          arquivoTipo:
+            file.type ||
+            (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
+        });
+        uploadedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    if (uploadedCount > 0) {
+      const next = modules200h.map((m) => {
+        const incoming = groupedByModulo[m.modulo];
+        if (!incoming || incoming.length === 0) return m;
+
+        const existingReal = m.materiais.filter(
+          (mat) =>
+            Boolean(mat.arquivoFileId || mat.storagePath || mat.arquivoUrl) &&
+            !incoming.some((inc) => inc.arquivoNome === mat.arquivoNome)
+        );
+        return {
+          ...m,
+          materiais: [...existingReal, ...incoming],
+        };
+      });
+      setModules200h(next);
+      saveCourseModules200h(next);
+      setStudioSubTab('materiais');
+    }
+
+    setBatchUploadState(null);
+    const notes = [];
+    if (skippedInstructor > 0) {
+      notes.push(`${skippedInstructor} plano de instrutor ocultado dos alunos`);
+    }
+    if (failedCount > 0) {
+      notes.push(`${failedCount} falhou`);
+    }
+    showToast(
+      `✓ ${uploadedCount} arquivo(s) enviados ao Supabase e organizados nos módulos!${
+        notes.length > 0 ? ` (${notes.join(' • ')})` : ''
+      }`
+    );
   };
 
   const handleRemoveMaterial = (matId) => {
@@ -3195,7 +3284,48 @@ export default function AdminDashboard({ onNavigateProject }) {
             ).length;
 
             return (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
+              <div className="space-y-4">
+                {/* BARRA DE IMPORTAÇÃO INTELIGENTE EM LOTE (PASTA `aulas black` / MÚLTIPLOS PDFs) */}
+                <div className="admin-glass-card rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-amber-400/35 bg-gradient-to-r from-[#1A1208]/90 via-[#12141E]/95 to-[#12141E]/95 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <Upload className="w-4 h-4 text-amber-400 shrink-0" />
+                      <strong className="text-xs sm:text-sm text-white">
+                        Importação Rápida de Apostilas (Pasta Completa / Ctrl+A)
+                      </strong>
+                    </div>
+                    <p className="text-[11px] sm:text-xs text-white/65 mt-1">
+                      {batchUploadState
+                        ? `Enviando ${batchUploadState.current}/${batchUploadState.total}: ${batchUploadState.currentName}...`
+                        : 'Selecione todos os PDFs/imagens da pasta "aulas black" de uma vez — o sistema coloca cada arquivo no módulo certo automaticamente.'}
+                    </p>
+                  </div>
+                  <label
+                    className={`px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#0B0D14] text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-all shrink-0 shadow-[0_6px_22px_rgba(245,158,11,0.3)] ${
+                      batchUploadState ? 'opacity-60 pointer-events-none' : ''
+                    }`}
+                  >
+                    <Upload className="w-4 h-4" />
+                    <span>
+                      {batchUploadState
+                        ? `Enviando (${batchUploadState.current}/${batchUploadState.total})...`
+                        : 'Selecionar Vários Arquivos (Ctrl+A)'}
+                    </span>
+                    <input
+                      type="file"
+                      multiple
+                      accept=".pdf,image/*"
+                      className="hidden"
+                      disabled={Boolean(batchUploadState)}
+                      onChange={(e) => {
+                        if (e.target.files?.length) handleBatchUploadMaterials(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 items-start">
                 {/* SELETOR COMPACTO MOBILE DOS 11 MÓDULOS (evita rolar 11 cards no celular!) */}
                 <div className="lg:hidden admin-glass-card rounded-2xl p-3.5 border-t-2 border-t-[#ED101C] space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
@@ -4269,6 +4399,7 @@ export default function AdminDashboard({ onNavigateProject }) {
                     </div>
                   )}
                 </div>
+              </div>
               </div>
             );
           })()}
