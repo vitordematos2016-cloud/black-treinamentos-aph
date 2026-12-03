@@ -97,41 +97,62 @@ export const MODULOS_200H_ESTRUTURADOS = [
     cargaHoraria: '20h',
     cargaHorariaHoras: 20,
     resumo:
-      'Estudo prático dos sistemas cardiovascular, respiratório, nervoso e musculoesquelético aplicado ao reconhecimento rápido de lesões.',
+      'Fundamentos anatômicos e fisiológicos dos sistemas corporais, cavidades, homeostase, perfusão, choque e correlação direta com o protocolo XABCDE (PHTLS 10ª ed.).',
     aulas: [
       {
         id: 'm02-a01',
         ordem: 1,
-        titulo: 'Sistema Cardiorrespiratório Aplicado ao APH',
+        titulo: 'Organização Corporal, Cavidades, Pele, Esqueleto e Sistema Muscular',
         tipo: 'VIDEO',
-        duracaoMin: 55,
+        duracaoMin: 50,
         videoUrl: '',
-        descricao: 'Funcionamento do coração, circulação sanguínea, oxigenação e trocas gasosas.',
+        descricao:
+          'Planos anatômicos, cavidades (craniana, torácica, abdominal e pélvica), sinais de choque tegumentar, fraturas axiais/apendiculares e síndrome compartimental.',
         isDemoPlaceholder: true,
       },
       {
         id: 'm02-a02',
         ordem: 2,
-        titulo: 'Sistema Nervoso, Coluna Vertebral e Órgãos Vitais',
+        titulo: 'Sistemas Cardiorrespiratório, Nervoso, Digestório e Urinário no APH',
         tipo: 'VIDEO',
-        duracaoMin: 50,
+        duracaoMin: 55,
         videoUrl: '',
-        descricao: 'Anatomia topográfica essencial para avaliação de trauma cranioencefálico e raquimedular.',
+        descricao:
+          'Mecânica ventilatória, troca gasosa, câmaras cardíacas, perfusão, SNC/SNP, Glasgow, coluna vertebral e órgãos sólidos x ocos nos 4 quadrantes abdominais.',
+        isDemoPlaceholder: true,
+      },
+      {
+        id: 'm02-a03',
+        ordem: 3,
+        titulo: 'Fisiologia do Choque, Tríade Letal e Correlação com o XABCDE',
+        tipo: 'LEITURA',
+        duracaoMin: 40,
+        videoUrl: '',
+        descricao:
+          'Compensação precoce x hipotensão tardia, tríade letal (hipotermia, acidose, coagulopatia), particularidades pediátricas/geriátricas/gestantes e avaliação distal.',
         isDemoPlaceholder: true,
       },
     ],
     materiais: [
       {
         id: 'mat-m02-1',
-        titulo: 'Atlas Prático de Anatomia e Fisiologia para Socorristas (20h)',
+        titulo: 'Apostila Didática Completa — Anatomia Humana Aplicada ao APH (20 Capítulos)',
         tipo: 'APOSTILA PDF',
-        tamanho: '6.8 MB',
+        tamanho: '56 KB',
+        arquivoUrl: '',
+      },
+      {
+        id: 'mat-m02-2',
+        titulo: 'Apostila Ilustrada & Atlas Visual — Anatomia Humana Aplicada ao APH',
+        tipo: 'GUIA ILUSTRADO',
+        tamanho: '4.3 MB',
         arquivoUrl: '',
       },
     ],
     checklistPratico: [
-      'Localizar pontos anatômicos de pulso carotídeo e radial',
-      'Reconhecer os quadrantes abdominais e estruturas vitais subjacentes',
+      'Localizar pontos anatômicos de pulso carotídeo, radial e distal',
+      'Reconhecer os 4 quadrantes abdominais, órgãos sólidos e risco de hemorragia interna',
+      'Correlacionar cada região anatômica crítica ao protocolo primário XABCDE',
     ],
   },
   {

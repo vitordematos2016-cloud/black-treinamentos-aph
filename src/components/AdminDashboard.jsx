@@ -62,6 +62,7 @@ import OfficialCertificateViewer from './OfficialCertificateViewer';
 import PaymentReceiptModal, { buildReceiptCode } from './PaymentReceiptModal';
 import AdminLoginScreen from './AdminLoginScreen';
 import { resolveBatchMaterialTarget } from '../utils/batchMaterialMapper';
+import { MODULOS_200H_ESTRUTURADOS } from '../data/courseContent200h';
 import {
   KpiSparklineChart,
   RevenueProfitChart,
@@ -982,8 +983,18 @@ export default function AdminDashboard({ onNavigateProject }) {
             Boolean(mat.arquivoFileId || mat.storagePath || mat.arquivoUrl) &&
             !incoming.some((inc) => inc.arquivoNome === mat.arquivoNome)
         );
+        const templateMod = MODULOS_200H_ESTRUTURADOS.find((tm) => tm.modulo === m.modulo);
+        const onlyPlaceholders =
+          Array.isArray(m.aulas) && m.aulas.length > 0 && m.aulas.every((a) => a.isDemoPlaceholder);
         return {
           ...m,
+          ...(templateMod && onlyPlaceholders
+            ? {
+                resumo: templateMod.resumo,
+                aulas: templateMod.aulas,
+                checklistPratico: templateMod.checklistPratico,
+              }
+            : {}),
           materiais: [...existingReal, ...incoming],
         };
       });

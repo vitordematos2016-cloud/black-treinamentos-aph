@@ -23,6 +23,18 @@ const EXACT_FILE_RULES = [
     tipo: 'CATÁLOGO ILUSTRADO',
   },
   {
+    match: 'apostila_anatomia_humana_aplicada_aph_completa',
+    modulo: '02',
+    titulo: 'Apostila Didática Completa — Anatomia Humana Aplicada ao APH (20 Capítulos)',
+    tipo: 'APOSTILA PDF',
+  },
+  {
+    match: 'apostila_anatomia_humana_ilustrada_atlas_aph',
+    modulo: '02',
+    titulo: 'Apostila Ilustrada & Atlas Visual — Anatomia Humana Aplicada ao APH',
+    tipo: 'GUIA ILUSTRADO',
+  },
+  {
     match: 'xabcde_trauma',
     modulo: '03',
     titulo: 'Apostila Detalhada — Protocolo XABCDE no Trauma',
