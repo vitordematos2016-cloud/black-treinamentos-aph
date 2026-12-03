@@ -51,6 +51,7 @@ import {
   Eye,
   Menu,
   LogOut,
+  RefreshCw,
 } from 'lucide-react';
 import {
   BRAND_CONFIG,
@@ -109,6 +110,11 @@ import {
   resolveStudentPresenceId,
   subscribeLivePresence,
   isSupabaseConfigured,
+  getCloudSyncStatus,
+  subscribeCloudSyncStatus,
+  forceSyncFromCloudNow,
+  flushPendingCloudPushes,
+  seedAdminCloudDefaultsIfEmpty,
 } from '../services/lmsContentService';
 import {
   saveFileToVault,
@@ -234,6 +240,8 @@ export default function AdminDashboard({ onNavigateProject }) {
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminName, setNewAdminName] = useState('');
   const [adminTeamBusy, setAdminTeamBusy] = useState(false);
+  const [cloudStatus, setCloudStatus] = useState(() => getCloudSyncStatus());
+  const [syncingCloud, setSyncingCloud] = useState(false);
 
   // 7 ABAS REAIS 100% FUNCIONAIS — ZERO BOTÃO MORTO!
   // 'inicio' | 'alunos' | 'conteudo' | 'presenca' | 'financeiro' | 'comunicados' | 'certificados' | 'perfil-admin'
@@ -415,13 +423,38 @@ export default function AdminDashboard({ onNavigateProject }) {
   useEffect(() => {
     if (!supabaseAuthEnabled) return () => {};
     let active = true;
+    const unsubStatus = subscribeCloudSyncStatus((st) => {
+      if (active) setCloudStatus(st);
+    });
+
+    const hydrateAdminAfterLogin = async (prof) => {
+      if (!active || prof?.role !== 'admin') return;
+      setAdminAuthProfile(prof);
+      await forceSyncFromCloudNow();
+      if (!active) return;
+      setJustifications(loadAbsenceJustifications());
+      setLessonComments(loadLessonComments());
+      setChatNotifications(loadChatNotifications());
+      setReadAdminChatIds(loadReadChatNotifIds('admin-cleve'));
+      setCertRequests(loadCertificateRequests());
+      setInstallments(loadStudentInstallments(selectedFinanceStudentId));
+      setAnnouncements(loadAnnouncements());
+      setModules200h(loadCourseModules200h());
+      setStudents(loadAdminStudents());
+      setOnlineAttendanceMap(loadOnlineAttendanceMap());
+      await seedAdminCloudDefaultsIfEmpty({
+        students: loadAdminStudents(),
+        modules: loadCourseModules200h(),
+      });
+      listAdminEmailsRemote().then((list) => {
+        if (active) setAdminEmailsList(list);
+      });
+    };
+
     refreshAuthProfile().then((prof) => {
       if (!active) return;
       if (prof?.role === 'admin') {
-        setAdminAuthProfile(prof);
-        listAdminEmailsRemote().then((list) => {
-          if (active) setAdminEmailsList(list);
-        });
+        hydrateAdminAfterLogin(prof);
       } else {
         setAdminAuthProfile(null);
       }
@@ -436,10 +469,7 @@ export default function AdminDashboard({ onNavigateProject }) {
         return;
       }
       if (profile?.role === 'admin') {
-        setAdminAuthProfile(profile);
-        listAdminEmailsRemote().then((list) => {
-          if (active) setAdminEmailsList(list);
-        });
+        hydrateAdminAfterLogin(profile);
       } else {
         setAdminAuthProfile(null);
       }
@@ -448,6 +478,7 @@ export default function AdminDashboard({ onNavigateProject }) {
 
     return () => {
       active = false;
+      unsubStatus();
       unsubAuth();
     };
   }, [supabaseAuthEnabled]);
@@ -559,7 +590,7 @@ export default function AdminDashboard({ onNavigateProject }) {
   /* ==========================================================================
      HANDLERS DETERMINÍSTICOS (100% SINCRONIZADOS COM O PORTAL DO ALUNO)
   ========================================================================== */
-  const handleAddStudent = (e) => {
+  const handleAddStudent = async (e) => {
     e.preventDefault();
     const formattedCpf = formatCpfInput(newStudent.cpf);
     if (!newStudent.nome.trim() || formattedCpf.replace(/\D/g, '').length !== 11) {
@@ -594,10 +625,16 @@ export default function AdminDashboard({ onNavigateProject }) {
     setShowNewStudentForm(false);
     setShowCelebration(true);
     setTimeout(() => setShowCelebration(false), 1650);
-    showToast(`🎉 Nova matrícula confirmada! ${created.nome} já está na Turma APH 200h!`);
+    await flushPendingCloudPushes();
+    const st = getCloudSyncStatus();
+    if (st.state === 'error') {
+      showToast(`Salvo localmente, mas erro no Supabase: ${st.lastError}`, 'info');
+    } else {
+      showToast(`🎉 Matrícula salva no Supabase! ${created.nome} já está na Turma APH 200h ✓`);
+    }
   };
 
-  const handleSaveStudentEdit = (e) => {
+  const handleSaveStudentEdit = async (e) => {
     e.preventDefault();
     if (!editingStudent) return;
     const cleanName = editingStudent.nome.trim().toUpperCase();
@@ -629,13 +666,14 @@ export default function AdminDashboard({ onNavigateProject }) {
       saveStudentSession({ ...activeSession, nome: cleanName, cpf: cleanCpf });
     }
     setEditingStudent(null);
-    showToast(`Dados oficiais de ${cleanName} atualizados e sincronizados com o Portal do Aluno ✓`);
+    await flushPendingCloudPushes();
+    showToast(`Dados oficiais de ${cleanName} atualizados e salvos no Supabase ✓`);
   };
 
   // Conteúdo 200h (11 Módulos)
   const activeMod = modules200h[selectedModIdx] || modules200h[0];
 
-  const handleToggleModuleRelease = (moduloCode) => {
+  const handleToggleModuleRelease = async (moduloCode) => {
     let becameUnlocked = false;
     const next = modules200h.map((m) => {
       if (m.modulo !== moduloCode) return m;
@@ -644,9 +682,10 @@ export default function AdminDashboard({ onNavigateProject }) {
     });
     setModules200h(next);
     saveCourseModules200h(next);
+    await flushPendingCloudPushes();
     showToast(
       becameUnlocked
-        ? `Módulo ${moduloCode} LIBERADO para os alunos no Portal ✓`
+        ? `Módulo ${moduloCode} LIBERADO no Supabase para os alunos ✓`
         : `Módulo ${moduloCode} BLOQUEADO novamente para os alunos.`
     );
   };
@@ -867,7 +906,13 @@ export default function AdminDashboard({ onNavigateProject }) {
       setModules200h(next);
       saveCourseModules200h(next);
       setNewMaterial({ titulo: '', tipo: 'APOSTILA PDF', arquivoUrl: '' });
-      showToast(`Arquivo "${file.name}" (${sizeLabel}) enviado para o Módulo ${activeMod.modulo} ✓`);
+      await flushPendingCloudPushes();
+      const st = getCloudSyncStatus();
+      if (st.state === 'error') {
+        showToast(`Arquivo enviado, mas erro ao atualizar módulo no Supabase: ${st.lastError}`, 'info');
+      } else {
+        showToast(`Arquivo "${file.name}" (${sizeLabel}) salvo no Supabase para o Módulo ${activeMod.modulo} ✓`);
+      }
     } catch (err) {
       showToast(err?.message || 'Não foi possível salvar o arquivo localmente.', 'info');
     }
@@ -881,6 +926,7 @@ export default function AdminDashboard({ onNavigateProject }) {
     let uploadedCount = 0;
     let skippedInstructor = 0;
     let failedCount = 0;
+    let firstErrorMsg = '';
 
     for (let i = 0; i < files.length; i += 1) {
       const file = files[i];
@@ -920,8 +966,9 @@ export default function AdminDashboard({ onNavigateProject }) {
             (file.name.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/jpeg'),
         });
         uploadedCount += 1;
-      } catch {
+      } catch (err) {
         failedCount += 1;
+        if (!firstErrorMsg) firstErrorMsg = err?.message || 'Erro no envio';
       }
     }
 
@@ -942,6 +989,7 @@ export default function AdminDashboard({ onNavigateProject }) {
       });
       setModules200h(next);
       saveCourseModules200h(next);
+      await flushPendingCloudPushes();
       setStudioSubTab('materiais');
     }
 
@@ -951,13 +999,18 @@ export default function AdminDashboard({ onNavigateProject }) {
       notes.push(`${skippedInstructor} arquivo(s) de Brigada/Instrutor ocultado(s) dos alunos`);
     }
     if (failedCount > 0) {
-      notes.push(`${failedCount} falhou`);
+      notes.push(`${failedCount} falhou (${firstErrorMsg})`);
     }
-    showToast(
-      `✓ ${uploadedCount} arquivo(s) enviados ao Supabase e organizados nos módulos!${
-        notes.length > 0 ? ` (${notes.join(' • ')})` : ''
-      }`
-    );
+    const syncSt = getCloudSyncStatus();
+    if (syncSt.state === 'error') {
+      showToast(`Erro ao salvar módulos no Supabase: ${syncSt.lastError}`, 'info');
+    } else {
+      showToast(
+        `✓ ${uploadedCount} arquivo(s) salvos na nuvem Supabase e organizados nos módulos!${
+          notes.length > 0 ? ` (${notes.join(' • ')})` : ''
+        }`
+      );
+    }
   };
 
   const handleRemoveMaterial = (matId) => {
@@ -2118,6 +2171,54 @@ export default function AdminDashboard({ onNavigateProject }) {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {supabaseAuthEnabled && (
+              <button
+                type="button"
+                disabled={syncingCloud}
+                onClick={async () => {
+                  setSyncingCloud(true);
+                  await forceSyncFromCloudNow();
+                  setJustifications(loadAbsenceJustifications());
+                  setLessonComments(loadLessonComments());
+                  setChatNotifications(loadChatNotifications());
+                  setReadAdminChatIds(loadReadChatNotifIds('admin-cleve'));
+                  setCertRequests(loadCertificateRequests());
+                  setInstallments(loadStudentInstallments(selectedFinanceStudentId));
+                  setAnnouncements(loadAnnouncements());
+                  setModules200h(loadCourseModules200h());
+                  setStudents(loadAdminStudents());
+                  setOnlineAttendanceMap(loadOnlineAttendanceMap());
+                  setSyncingCloud(false);
+                  const st = getCloudSyncStatus();
+                  if (st.state === 'error') {
+                    showToast(`Erro ao sincronizar Supabase: ${st.lastError}`, 'info');
+                  } else {
+                    showToast('✓ Dados sincronizados ao vivo com o Supabase!');
+                  }
+                }}
+                className={`px-2 sm:px-3 py-2 rounded-xl border text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 transition-all ${
+                  cloudStatus.state === 'error'
+                    ? 'bg-[#2A0B10] border-[#ED101C] text-[#FF8C93]'
+                    : 'bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/35 text-emerald-300'
+                }`}
+                title={
+                  cloudStatus.state === 'error'
+                    ? `Erro Supabase: ${cloudStatus.lastError}`
+                    : cloudStatus.lastSyncAt
+                      ? `Sincronizado às ${cloudStatus.lastSyncAt} — clique para atualizar`
+                      : 'Sincronizar com Supabase'
+                }
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingCloud ? 'animate-spin' : ''}`} />
+                <span className="hidden md:inline">
+                  {syncingCloud
+                    ? 'Sincronizando...'
+                    : cloudStatus.state === 'error'
+                      ? 'Erro Nuvem'
+                      : 'Sincronizar'}
+                </span>
+              </button>
+            )}
             {totalPendingAlerts > 0 && (
               <button
                 type="button"

@@ -655,6 +655,7 @@ begin
   foreach v_table in array array[
     'black_sync_kv',
     'alunos',
+    'parcelas_aluno',
     'chamada_sabados',
     'justificativas_falta',
     'solicitacoes_certificado',

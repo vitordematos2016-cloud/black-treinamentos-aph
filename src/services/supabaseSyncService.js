@@ -7,7 +7,8 @@
  *   • Admin (`role = 'admin'`): sincroniza KV administrativo + todas as tabelas relacionais.
  *   • Aluno (`role = 'student'`): lê apenas os dados compartilhados do curso e lê/escreve
  *     estritamente seus próprios registros (parcelas, presenças, atestados, dúvidas, certificado).
- * - Nunca sincroniza senhas em JSON (`black_aph_student_passwords_v1` fica bloqueado/ignorado).
+ * - Reporta status real de nuvem (`getCloudSyncStatus` / `subscribeCloudSyncStatus`) e
+ *   permite sincronização manual imediata (`forceSyncFromCloudNow`).
  */
 import { supabase, isSupabaseReady } from './supabaseClient';
 import {
@@ -45,6 +46,36 @@ const STUDENT_SCOPED_KV_PREFIXES = [
 ];
 
 const pendingPushTimers = new Map();
+const pendingPushHandlers = new Map();
+const statusListeners = new Set();
+let cloudSyncStatus = {
+  state: 'idle', // 'idle' | 'syncing' | 'ok' | 'error'
+  lastSyncAt: '',
+  lastError: '',
+};
+let activeRunSyncFn = null;
+
+function setCloudStatus(patch) {
+  cloudSyncStatus = { ...cloudSyncStatus, ...patch };
+  statusListeners.forEach((cb) => {
+    try {
+      cb(cloudSyncStatus);
+    } catch {
+      // ignora
+    }
+  });
+}
+
+export function getCloudSyncStatus() {
+  return cloudSyncStatus;
+}
+
+export function subscribeCloudSyncStatus(cb) {
+  if (typeof cb !== 'function') return () => {};
+  statusListeners.add(cb);
+  cb(cloudSyncStatus);
+  return () => statusListeners.delete(cb);
+}
 
 function isAdminKvKey(key = '') {
   if (!key || key === 'black_aph_student_passwords_v1') return false;
@@ -104,7 +135,7 @@ function matchAlunoIdFromEntry(entry = {}, knownStudents = []) {
    ESPELHAMENTO RELACIONAL (DADOS PROTEGIDOS POR RLS POR USUÁRIO)
 ============================================================================ */
 async function syncAlunosAdmin(studentsList = []) {
-  if (!supabase || !Array.isArray(studentsList) || studentsList.length === 0) return;
+  if (!supabase || !Array.isArray(studentsList) || studentsList.length === 0) return null;
   const rows = studentsList.map((st) => ({
     id: st.id,
     nome: st.nome || 'ALUNO APH',
@@ -124,9 +155,9 @@ async function syncAlunosAdmin(studentsList = []) {
     updated_at: new Date().toISOString(),
   }));
 
-  await supabase.from('alunos').upsert(rows, { onConflict: 'id' });
+  const { error } = await supabase.from('alunos').upsert(rows, { onConflict: 'id' });
+  if (error) return error;
 
-  // Remove no banco os alunos excluídos no Admin
   const { data: existingRows } = await supabase.from('alunos').select('id');
   if (Array.isArray(existingRows)) {
     const keepIds = new Set(rows.map((r) => r.id));
@@ -135,10 +166,11 @@ async function syncAlunosAdmin(studentsList = []) {
       await supabase.from('alunos').delete().in('id', toDelete);
     }
   }
+  return null;
 }
 
 async function syncInstallmentsAdmin(studentId, list = []) {
-  if (!supabase || !studentId || !Array.isArray(list)) return;
+  if (!supabase || !studentId || !Array.isArray(list)) return null;
   const rows = list.map((p) => {
     const numStr = String(p.valor || '200').replace(/[^\d,]/g, '').replace(',', '.');
     const centavos = Math.round((parseFloat(numStr) || 200) * 100);
@@ -164,12 +196,16 @@ async function syncInstallmentsAdmin(studentId, list = []) {
     };
   });
   if (rows.length > 0) {
-    await supabase.from('parcelas_aluno').upsert(rows, { onConflict: 'aluno_id,numero' });
+    const { error } = await supabase
+      .from('parcelas_aluno')
+      .upsert(rows, { onConflict: 'aluno_id,numero' });
+    return error || null;
   }
+  return null;
 }
 
 async function syncAttendanceAdmin(attendanceMap = {}) {
-  if (!supabase || !attendanceMap || typeof attendanceMap !== 'object') return;
+  if (!supabase || !attendanceMap || typeof attendanceMap !== 'object') return null;
   const rows = [];
   Object.entries(attendanceMap).forEach(([dataIso, studentsMap]) => {
     if (!studentsMap || typeof studentsMap !== 'object') return;
@@ -184,12 +220,16 @@ async function syncAttendanceAdmin(attendanceMap = {}) {
     });
   });
   if (rows.length > 0) {
-    await supabase.from('chamada_sabados').upsert(rows, { onConflict: 'data_iso,aluno_id' });
+    const { error } = await supabase
+      .from('chamada_sabados')
+      .upsert(rows, { onConflict: 'data_iso,aluno_id' });
+    return error || null;
   }
+  return null;
 }
 
 async function syncJustificationsRelational(list = [], profile) {
-  if (!supabase || !Array.isArray(list)) return;
+  if (!supabase || !Array.isArray(list)) return null;
   const knownStudents = readLocalStudentsList();
   const isAdmin = profile?.role === 'admin';
   const myAlunoId = profile?.aluno_id;
@@ -217,7 +257,10 @@ async function syncJustificationsRelational(list = [], profile) {
   }));
 
   if (rows.length > 0) {
-    await supabase.from('justificativas_falta').upsert(rows, { onConflict: 'id' });
+    const { error } = await supabase
+      .from('justificativas_falta')
+      .upsert(rows, { onConflict: 'id' });
+    if (error) return error;
   }
 
   if (isAdmin) {
@@ -230,10 +273,11 @@ async function syncJustificationsRelational(list = [], profile) {
       }
     }
   }
+  return null;
 }
 
 async function syncCertRequestsRelational(list = [], profile) {
-  if (!supabase || !Array.isArray(list)) return;
+  if (!supabase || !Array.isArray(list)) return null;
   const isAdmin = profile?.role === 'admin';
   const myAlunoId = profile?.aluno_id;
 
@@ -259,12 +303,16 @@ async function syncCertRequestsRelational(list = [], profile) {
   }));
 
   if (rows.length > 0) {
-    await supabase.from('solicitacoes_certificado').upsert(rows, { onConflict: 'id' });
+    const { error } = await supabase
+      .from('solicitacoes_certificado')
+      .upsert(rows, { onConflict: 'id' });
+    return error || null;
   }
+  return null;
 }
 
 async function syncCommentsRelational(commentsMap = {}, profile) {
-  if (!supabase || !commentsMap || typeof commentsMap !== 'object') return;
+  if (!supabase || !commentsMap || typeof commentsMap !== 'object') return null;
   const isAdmin = profile?.role === 'admin';
   const myAlunoId = profile?.aluno_id;
 
@@ -286,18 +334,24 @@ async function syncCommentsRelational(commentsMap = {}, profile) {
         reply_to_name: c.replyToName || '',
         reply_to_role: c.replyToRole || '',
         reply_to_snippet: c.replyToSnippet || '',
-        created_at_label: c.createdAt || new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+        created_at_label:
+          c.createdAt ||
+          new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
       });
     });
   });
 
   if (rows.length > 0) {
-    await supabase.from('comentarios_aulas').upsert(rows, { onConflict: 'id' });
+    const { error } = await supabase
+      .from('comentarios_aulas')
+      .upsert(rows, { onConflict: 'id' });
+    return error || null;
   }
+  return null;
 }
 
 async function syncOnlineAttendanceRelational(map = {}, profile) {
-  if (!supabase || !map || typeof map !== 'object') return;
+  if (!supabase || !map || typeof map !== 'object') return null;
   const isAdmin = profile?.role === 'admin';
   const targetStudentIds = isAdmin ? Object.keys(map) : [profile?.aluno_id].filter(Boolean);
 
@@ -321,12 +375,16 @@ async function syncOnlineAttendanceRelational(map = {}, profile) {
   });
 
   if (rows.length > 0) {
-    await supabase.from('presenca_online_aulas').upsert(rows, { onConflict: 'aluno_id,aula_id' });
+    const { error } = await supabase
+      .from('presenca_online_aulas')
+      .upsert(rows, { onConflict: 'aluno_id,aula_id' });
+    return error || null;
   }
+  return null;
 }
 
 async function syncLivePresenceRelational(map = {}, profile) {
-  if (!supabase || !map || typeof map !== 'object') return;
+  if (!supabase || !map || typeof map !== 'object') return null;
   const isAdmin = profile?.role === 'admin';
   const rows = [];
 
@@ -355,66 +413,145 @@ async function syncLivePresenceRelational(map = {}, profile) {
   }
 
   if (rows.length > 0) {
-    await supabase.from('presenca_ao_vivo').upsert(rows, { onConflict: 'user_id' });
+    const { error } = await supabase
+      .from('presenca_ao_vivo')
+      .upsert(rows, { onConflict: 'user_id' });
+    return error || null;
   }
+  return null;
 }
 
 /* ============================================================================
-   PUSH DE CHAVES (PROTEGIDO PELO PERFIL ATIVO DO USUÁRIO)
+   PUSH DE CHAVES (COM VERIFICAÇÃO DE ERROS + FLUSH IMEDIATO PARA DADOS CRÍTICOS)
 ============================================================================ */
+async function executePush(key, value) {
+  if (!isSupabaseReady() || !supabase || key === 'black_aph_student_passwords_v1') return;
+
+  let profile = getCachedAuthProfile();
+  if (!profile?.authenticated) {
+    profile = await refreshAuthProfile();
+  }
+  if (!profile?.authenticated || !profile?.enrolled) return;
+
+  const isAdmin = profile.role === 'admin';
+  const myAlunoId = profile.aluno_id || '';
+  const errors = [];
+
+  try {
+    if (isAdmin && isAdminKvKey(key)) {
+      const { error } = await supabase.from(SYNC_KV_TABLE).upsert(
+        { key, payload: value ?? null, updated_at: new Date().toISOString() },
+        { onConflict: 'key' }
+      );
+      if (error) errors.push(error.message);
+    } else if (!isAdmin && isStudentWritableKvKey(key, myAlunoId)) {
+      const { error } = await supabase.from(SYNC_KV_TABLE).upsert(
+        { key, payload: value ?? null, updated_at: new Date().toISOString() },
+        { onConflict: 'key' }
+      );
+      if (error) errors.push(error.message);
+    }
+
+    let relError = null;
+    if (isAdmin && key === 'black_aph_admin_students_200h_v1') {
+      relError = await syncAlunosAdmin(value);
+    } else if (isAdmin && resolveInstallmentStudentIdFromKey(key)) {
+      relError = await syncInstallmentsAdmin(resolveInstallmentStudentIdFromKey(key), value);
+    } else if (isAdmin && key === 'black_aph_admin_attendance_v1') {
+      relError = await syncAttendanceAdmin(value);
+    } else if (key === 'black_aph_student_justifications_v1') {
+      relError = await syncJustificationsRelational(value, profile);
+    } else if (key === 'black_aph_certificate_requests_v1') {
+      relError = await syncCertRequestsRelational(value, profile);
+    } else if (key === 'black_aph_lesson_comments_v1') {
+      relError = await syncCommentsRelational(value, profile);
+    } else if (key === 'black_aph_online_attendance_v1') {
+      relError = await syncOnlineAttendanceRelational(value, profile);
+    } else if (key === 'black_aph_live_presence_v1') {
+      relError = await syncLivePresenceRelational(value, profile);
+    }
+    if (relError?.message) errors.push(relError.message);
+
+    if (errors.length > 0) {
+      setCloudStatus({ state: 'error', lastError: errors.join(' | ') });
+    } else {
+      setCloudStatus({
+        state: 'ok',
+        lastError: '',
+        lastSyncAt: new Date().toLocaleTimeString('pt-BR', {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      });
+    }
+  } catch (err) {
+    setCloudStatus({
+      state: 'error',
+      lastError: err?.message || 'Erro de rede ao sincronizar com Supabase.',
+    });
+  }
+}
+
 export function queueSupabaseKeyPush(key, value) {
   if (!isSupabaseReady() || !supabase || key === 'black_aph_student_passwords_v1') return;
 
   const profile = getCachedAuthProfile();
   if (!profile?.authenticated || !profile?.enrolled) return;
 
-  const isAdmin = profile.role === 'admin';
-  const myAlunoId = profile.aluno_id || '';
-
   const prevTimer = pendingPushTimers.get(key);
   if (prevTimer) window.clearTimeout(prevTimer);
 
-  const delayMs = key === 'black_aph_live_presence_v1' ? 1200 : 350;
-  const timer = window.setTimeout(async () => {
+  const runner = async () => {
     pendingPushTimers.delete(key);
-    try {
-      // 1. Admin sincroniza chaves KV autorizadas + tabelas relacionais espelho
-      if (isAdmin && isAdminKvKey(key)) {
-        await supabase.from(SYNC_KV_TABLE).upsert(
-          { key, payload: value ?? null, updated_at: new Date().toISOString() },
-          { onConflict: 'key' }
-        );
-      } else if (!isAdmin && isStudentWritableKvKey(key, myAlunoId)) {
-        await supabase.from(SYNC_KV_TABLE).upsert(
-          { key, payload: value ?? null, updated_at: new Date().toISOString() },
-          { onConflict: 'key' }
-        );
-      }
+    pendingPushHandlers.delete(key);
+    await executePush(key, value);
+  };
+  pendingPushHandlers.set(key, runner);
 
-      // 2. Espelhamento relacional seguro conforme papel
-      if (isAdmin && key === 'black_aph_admin_students_200h_v1') {
-        await syncAlunosAdmin(value);
-      } else if (isAdmin && resolveInstallmentStudentIdFromKey(key)) {
-        await syncInstallmentsAdmin(resolveInstallmentStudentIdFromKey(key), value);
-      } else if (isAdmin && key === 'black_aph_admin_attendance_v1') {
-        await syncAttendanceAdmin(value);
-      } else if (key === 'black_aph_student_justifications_v1') {
-        await syncJustificationsRelational(value, profile);
-      } else if (key === 'black_aph_certificate_requests_v1') {
-        await syncCertRequestsRelational(value, profile);
-      } else if (key === 'black_aph_lesson_comments_v1') {
-        await syncCommentsRelational(value, profile);
-      } else if (key === 'black_aph_online_attendance_v1') {
-        await syncOnlineAttendanceRelational(value, profile);
-      } else if (key === 'black_aph_live_presence_v1') {
-        await syncLivePresenceRelational(value, profile);
-      }
-    } catch {
-      // Silencioso para não travar a UI em offline/queda momentânea
-    }
-  }, delayMs);
-
+  const delayMs = key === 'black_aph_live_presence_v1' ? 1200 : 250;
+  const timer = window.setTimeout(runner, delayMs);
   pendingPushTimers.set(key, timer);
+}
+
+/**
+ * Envia imediatamente todos os pushes pendentes sem esperar debounce.
+ */
+export async function flushPendingCloudPushes() {
+  const entries = Array.from(pendingPushHandlers.entries());
+  entries.forEach(([key]) => {
+    const t = pendingPushTimers.get(key);
+    if (t) window.clearTimeout(t);
+    pendingPushTimers.delete(key);
+  });
+  await Promise.all(entries.map(([, fn]) => fn()));
+}
+
+/**
+ * Garante que a lista de alunos e módulos iniciais do Admin subam para o Supabase
+ * se a nuvem ainda estiver vazia no primeiro acesso do Admin.
+ */
+export async function seedAdminCloudDefaultsIfEmpty({ students = [], modules = [] } = {}) {
+  if (!isSupabaseReady() || !supabase) return;
+  const profile = getCachedAuthProfile();
+  if (profile?.role !== 'admin') return;
+
+  try {
+    const { data: existingAlunos } = await supabase.from('alunos').select('id').limit(1);
+    if (Array.isArray(existingAlunos) && existingAlunos.length === 0 && students.length > 0) {
+      await executePush('black_aph_admin_students_200h_v1', students);
+    }
+
+    const { data: modRow } = await supabase
+      .from(SYNC_KV_TABLE)
+      .select('key')
+      .eq('key', 'black_aph_course_modules_200h_v1')
+      .maybeSingle();
+    if (!modRow && modules.length > 0) {
+      await executePush('black_aph_course_modules_200h_v1', modules);
+    }
+  } catch {
+    // silencioso
+  }
 }
 
 /* ============================================================================
@@ -425,6 +562,40 @@ async function hydrateFromRelationalTables(profile) {
   let changed = false;
 
   try {
+    // 0. Alunos (Admin lê todos de `public.alunos`; garante que dispositivo novo veja sempre os alunos do banco!)
+    if (profile.role === 'admin') {
+      const { data: alunoRows } = await supabase
+        .from('alunos')
+        .select(
+          'id, nome, cpf, email, telefone, turma, status_financeiro, parcelas_pagas, parcelas_total, progresso_pct, frequencia_pct, modulos_concluidos, data_matricula, avatar_url, ativo'
+        )
+        .eq('ativo', true)
+        .order('created_at', { ascending: false });
+
+      if (Array.isArray(alunoRows) && alunoRows.length > 0) {
+        const currentKvRaw = localStorage.getItem('black_aph_admin_students_200h_v1');
+        if (!currentKvRaw) {
+          const mapped = alunoRows.map((a) => ({
+            id: a.id,
+            nome: a.nome,
+            cpf: a.cpf,
+            email: a.email,
+            telefone: a.telefone,
+            turma: a.turma,
+            statusFinanceiro: a.status_financeiro,
+            parcelasPagas: a.parcelas_pagas,
+            parcelasTotal: a.parcelas_total,
+            progressoPct: a.progresso_pct,
+            frequenciaPct: a.frequencia_pct,
+            modulosConcluidos: a.modulos_concluidos,
+            dataMatricula: a.data_matricula,
+            avatarUrl: a.avatar_url || '',
+          }));
+          if (writeLocalQuietly('black_aph_admin_students_200h_v1', mapped)) changed = true;
+        }
+      }
+    }
+
     // 1. Justificativas & Atestados (RLS filtra por aluno automaticamente)
     const { data: justRows } = await supabase
       .from('justificativas_falta')
@@ -593,22 +764,22 @@ async function hydrateFromRelationalTables(profile) {
         if (writeLocalQuietly(key, mappedInst)) changed = true;
       }
     }
-
-    // 7. Se for Admin no primeiro acesso e `public.alunos` ainda estiver vazia, semeia automaticamente
-    if (profile.role === 'admin') {
-      const { data: existingAlunos } = await supabase.from('alunos').select('id').limit(1);
-      if (Array.isArray(existingAlunos) && existingAlunos.length === 0) {
-        const localStudents = readLocalStudentsList();
-        if (localStudents.length > 0) {
-          await syncAlunosAdmin(localStudents);
-        }
-      }
-    }
   } catch {
     // silencioso
   }
 
   return changed;
+}
+
+export async function forceSyncFromCloudNow() {
+  if (!isSupabaseReady() || !supabase) return false;
+  await flushPendingCloudPushes();
+  const profile = await refreshAuthProfile();
+  if (!profile?.authenticated || !profile?.enrolled) return false;
+  if (typeof activeRunSyncFn === 'function') {
+    return activeRunSyncFn(profile);
+  }
+  return false;
 }
 
 export function startSupabaseCloudSync() {
@@ -628,32 +799,56 @@ export function startSupabaseCloudSync() {
     activeChannels = [];
   };
 
-  const runScopedSync = async (profile) => {
-    cleanupChannels();
-    if (!active || !profile?.authenticated || !profile?.enrolled) return;
+  const pullAndHydrate = async (profile) => {
+    if (!active || !profile?.authenticated || !profile?.enrolled) return false;
+    setCloudStatus({ state: 'syncing' });
 
     let changed = false;
+    let pullErrorMsg = '';
     try {
       const { data, error } = await supabase.from(SYNC_KV_TABLE).select('key, payload');
-      if (!active) return;
-      if (!error && Array.isArray(data)) {
+      if (!active) return false;
+      if (error) {
+        pullErrorMsg = error.message;
+      } else if (Array.isArray(data)) {
         data.forEach((row) => {
           if (!row?.key || row.key === 'black_aph_student_passwords_v1') return;
           if (writeLocalQuietly(row.key, row.payload)) changed = true;
         });
       }
-    } catch {
-      // ignora
+    } catch (err) {
+      pullErrorMsg = err?.message || 'Erro ao buscar dados no Supabase.';
     }
 
     const relChanged = await hydrateFromRelationalTables(profile);
     if (relChanged) changed = true;
 
+    if (pullErrorMsg) {
+      setCloudStatus({ state: 'error', lastError: pullErrorMsg });
+    } else {
+      setCloudStatus({
+        state: 'ok',
+        lastError: '',
+        lastSyncAt: new Date().toLocaleTimeString('pt-BR', {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+      });
+    }
+
     if (changed && active) {
       window.dispatchEvent(new Event('storage'));
     }
+    return true;
+  };
 
-    // Realtime para KV + tabelas relacionais autorizadas pelo RLS
+  const runScopedSync = async (profile) => {
+    cleanupChannels();
+    if (!active || !profile?.authenticated || !profile?.enrolled) return false;
+
+    await pullAndHydrate(profile);
+    if (!active) return false;
+
     const kvChannel = supabase
       .channel(`black-aph-kv-${profile.user_id || 'anon'}`)
       .on(
@@ -664,6 +859,14 @@ export function startSupabaseCloudSync() {
           const row = payload?.new;
           if (!row?.key || row.key === 'black_aph_student_passwords_v1') return;
           if (writeLocalQuietly(row.key, row.payload)) {
+            setCloudStatus({
+              state: 'ok',
+              lastError: '',
+              lastSyncAt: new Date().toLocaleTimeString('pt-BR', {
+                hour: '2-digit',
+                minute: '2-digit',
+              }),
+            });
             window.dispatchEvent(new Event('storage'));
           }
         }
@@ -672,6 +875,15 @@ export function startSupabaseCloudSync() {
 
     const relChannel = supabase
       .channel(`black-aph-rel-${profile.user_id || 'anon'}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'alunos' },
+        async () => {
+          if (active && (await hydrateFromRelationalTables(profile))) {
+            window.dispatchEvent(new Event('storage'));
+          }
+        }
+      )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'justificativas_falta' },
@@ -711,7 +923,10 @@ export function startSupabaseCloudSync() {
       .subscribe();
 
     activeChannels = [kvChannel, relChannel];
+    return true;
   };
+
+  activeRunSyncFn = pullAndHydrate;
 
   refreshAuthProfile().then((prof) => {
     if (active && prof?.authenticated && prof?.enrolled) {
@@ -725,12 +940,25 @@ export function startSupabaseCloudSync() {
       runScopedSync(prof);
     } else {
       cleanupChannels();
+      setCloudStatus({ state: 'idle', lastError: '', lastSyncAt: '' });
     }
   });
 
+  const onVisibilitySync = () => {
+    if (document.visibilityState === 'visible') {
+      const prof = getCachedAuthProfile();
+      if (prof?.authenticated && prof?.enrolled) {
+        pullAndHydrate(prof);
+      }
+    }
+  };
+  document.addEventListener('visibilitychange', onVisibilitySync);
+
   return () => {
     active = false;
+    activeRunSyncFn = null;
     unsubProfile();
     cleanupChannels();
+    document.removeEventListener('visibilitychange', onVisibilitySync);
   };
 }

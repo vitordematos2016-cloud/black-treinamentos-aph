@@ -447,10 +447,10 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
             </form>
 
             {/* Acesso Rápido para Demonstração */}
-            <div className="space-y-2.5 pt-1">
+            <div className="space-y-2 pt-1">
               <div className="flex items-center gap-3 text-[10px] font-mono text-white/40 uppercase tracking-wider">
                 <span className="h-px flex-1 bg-white/10" />
-                <span>Acesso Rápido (Demonstração)</span>
+                <span>Prévia Visual Local (Sem Dados Reais)</span>
                 <span className="h-px flex-1 bg-white/10" />
               </div>
 
@@ -460,8 +460,11 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
                 className="w-full py-2.5 px-4 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/15 hover:border-[#ED101C]/60 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-all"
               >
                 <Sparkles className="w-4 h-4 text-[#ED101C]" />
-                <span>Entrar como Aluno Demonstrativo (1 Clique)</span>
+                <span>Entrar como Aluno Demonstrativo (Offline)</span>
               </button>
+              <p className="text-[10.5px] text-white/45 text-center leading-snug">
+                Para ver as apostilas e aulas reais do Supabase, use <strong className="text-white/75">Já tenho acesso</strong> ou <strong className="text-white/75">Primeiro Acesso</strong> acima.
+              </p>
             </div>
 
             {/* Rodapé Informativo para o Aluno: Matrícula + Suporte Oficial (zero jargão técnico!) */}

@@ -112,6 +112,7 @@ import {
   getPresenceStatusInfo,
   subscribeLivePresence,
   isSupabaseConfigured,
+  forceSyncFromCloudNow,
 } from '../services/lmsContentService';
 import {
   refreshAuthProfile,
@@ -776,11 +777,14 @@ export default function StudentPortalLMS({ onBackToLanding }) {
     if (!isSupabaseConfigured()) return undefined;
     let active = true;
     if (session?.provider === 'supabase') {
-      refreshAuthProfile().then((prof) => {
+      refreshAuthProfile().then(async (prof) => {
         if (!active) return;
         if (!prof?.authenticated || !prof?.enrolled) {
           logoutStudent();
           setSession(null);
+        } else {
+          await forceSyncFromCloudNow();
+          if (active) window.dispatchEvent(new Event('storage'));
         }
       });
     }
@@ -815,8 +819,12 @@ export default function StudentPortalLMS({ onBackToLanding }) {
     return (
       <StudentLoginScreen
         onBackToLanding={onBackToLanding}
-        onLoginSuccess={(newSession) => {
+        onLoginSuccess={async (newSession) => {
           setSession(newSession);
+          if (newSession?.provider === 'supabase') {
+            await forceSyncFromCloudNow();
+            window.dispatchEvent(new Event('storage'));
+          }
           showToast(`Bem-vindo(a), ${newSession.nome}!`, 'success');
         }}
       />

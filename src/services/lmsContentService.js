@@ -16,7 +16,15 @@ import {
   COMUNICADOS_OFICIAIS_200H,
 } from '../data/courseContent200h';
 import { isSupabaseReady } from './supabaseClient';
-import { queueSupabaseKeyPush, startSupabaseCloudSync } from './supabaseSyncService';
+import {
+  queueSupabaseKeyPush,
+  startSupabaseCloudSync,
+  getCloudSyncStatus,
+  subscribeCloudSyncStatus,
+  forceSyncFromCloudNow,
+  flushPendingCloudPushes,
+  seedAdminCloudDefaultsIfEmpty,
+} from './supabaseSyncService';
 import {
   signInStudentWithSupabase,
   signUpStudentWithSupabase,
@@ -74,6 +82,14 @@ export function initSupabaseCloudSync() {
 export function isSupabaseConfigured() {
   return isSupabaseReady();
 }
+
+export {
+  getCloudSyncStatus,
+  subscribeCloudSyncStatus,
+  forceSyncFromCloudNow,
+  flushPendingCloudPushes,
+  seedAdminCloudDefaultsIfEmpty,
+};
 
 function ensureModuleLockPolicyMigration() {
   try {

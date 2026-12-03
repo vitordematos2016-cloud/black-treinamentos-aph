@@ -148,9 +148,10 @@ export async function saveFileToVault(fileId, file, opts = {}) {
     throw new Error('Formato não permitido. Envie apenas PDF, PNG, JPG ou WEBP.');
   }
 
-  // 1. Upload para Supabase Storage quando conectado
+  // 1. Upload para Supabase Storage quando conectado e autenticado
   if (isSupabaseReady() && supabase) {
-    try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (sessionData?.session) {
       const folder = resolveStorageFolder(fileId, opts?.studentId);
       const storagePath = `${folder}/${fileId}_${sanitizeFileName(file.name)}`;
       const { error } = await supabase.storage
@@ -160,15 +161,15 @@ export async function saveFileToVault(fileId, file, opts = {}) {
           upsert: true,
         });
 
-      if (!error) {
-        writeRemoteUrlRecord(fileId, {
-          storagePath,
-          name: file.name || 'arquivo',
-          type: mimeType,
-        });
+      if (error) {
+        throw new Error(`Erro ao enviar "${file.name}" para o Supabase Storage: ${error.message}`);
       }
-    } catch {
-      // Fallback silencioso para cache local
+
+      writeRemoteUrlRecord(fileId, {
+        storagePath,
+        name: file.name || 'arquivo',
+        type: mimeType,
+      });
     }
   }
 
