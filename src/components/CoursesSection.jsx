@@ -6,6 +6,8 @@ import {
   Clock,
   MapPin,
   CreditCard,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import {
   BRAND_CONFIG,
@@ -17,6 +19,20 @@ gsap.registerPlugin(ScrollTrigger);
 
 export default function CoursesSection({ onOpenEnrollModal }) {
   const sectionRef = useRef(null);
+  const gradeCardRef = useRef(null);
+  const [mobileGradeUnlocked, setMobileGradeUnlocked] = useState(false);
+
+  // No mobile, trava a rolagem interna novamente se o usuário tocar fora da grade para continuar descendo a página
+  useEffect(() => {
+    if (!mobileGradeUnlocked) return undefined;
+    const handleOutsidePointer = (e) => {
+      if (gradeCardRef.current && !gradeCardRef.current.contains(e.target)) {
+        setMobileGradeUnlocked(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutsidePointer, { passive: true });
+    return () => document.removeEventListener('pointerdown', handleOutsidePointer);
+  }, [mobileGradeUnlocked]);
 
   useEffect(() => {
     if (!sectionRef.current) return;
@@ -235,38 +251,88 @@ export default function CoursesSection({ onOpenEnrollModal }) {
                 </span>
               </div>
 
-              {/* Tabela dos 11 Módulos com Badges nos Números e Barra Inferior de Total */}
-              <div className="relative z-10 bg-[#121217]/95 border border-white/10 rounded-2xl overflow-hidden shadow-inner">
+              {/* Tabela dos 11 Módulos com Trava Anti-Scroll-Trap no Mobile (libera só com 1 toque!) */}
+              <div
+                ref={gradeCardRef}
+                className={`relative z-10 bg-[#121217]/95 border rounded-2xl overflow-hidden shadow-inner transition-colors ${
+                  mobileGradeUnlocked
+                    ? 'border-[#ED101C]/75 lg:border-white/10'
+                    : 'border-white/10'
+                }`}
+              >
                 <div className="grid grid-cols-12 bg-[#2B070B] border-b border-white/10 px-3 sm:px-4 py-2.5 text-[10px] sm:text-[11px] font-mono font-bold uppercase text-white/95">
                   <span className="col-span-2">MÓD.</span>
                   <span className="col-span-8">CONTEÚDO</span>
                   <span className="col-span-2 text-right">C.H.</span>
                 </div>
 
-                <div className="divide-y divide-white/5 max-h-[345px] overflow-y-auto pr-0.5">
-                  {CONTEUDO_PROGRAMATICO_200H.map((item) => (
-                    <div
-                      key={item.modulo}
-                      className="grid grid-cols-12 px-3 sm:px-4 py-3 text-xs sm:text-[13px] items-center border-l-2 border-l-transparent hover:border-l-[#ED101C] hover:bg-[#ED101C]/[0.08] transition-all duration-150"
-                    >
-                      <span className="col-span-2">
-                        <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-md bg-[#ED101C]/15 border border-[#ED101C]/35 font-mono font-bold text-[11px] text-[#FF6B73]">
-                          {item.modulo}
+                <div className="relative">
+                  <div
+                    onClick={() => {
+                      if (!mobileGradeUnlocked && typeof window !== 'undefined' && window.innerWidth < 1024) {
+                        setMobileGradeUnlocked(true);
+                      }
+                    }}
+                    className={`divide-y divide-white/5 pr-0.5 transition-all ${
+                      mobileGradeUnlocked
+                        ? 'max-h-[345px] overflow-y-auto overscroll-contain touch-pan-y'
+                        : 'max-h-[300px] overflow-hidden touch-pan-y lg:max-h-[345px] lg:overflow-y-auto'
+                    }`}
+                  >
+                    {CONTEUDO_PROGRAMATICO_200H.map((item) => (
+                      <div
+                        key={item.modulo}
+                        className="grid grid-cols-12 px-3 sm:px-4 py-3 text-xs sm:text-[13px] items-center border-l-2 border-l-transparent hover:border-l-[#ED101C] hover:bg-[#ED101C]/[0.08] transition-all duration-150"
+                      >
+                        <span className="col-span-2">
+                          <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-md bg-[#ED101C]/15 border border-[#ED101C]/35 font-mono font-bold text-[11px] text-[#FF6B73]">
+                            {item.modulo}
+                          </span>
                         </span>
-                      </span>
-                      <span className="col-span-8 font-medium text-white/95 pr-2">
-                        {item.titulo}
-                      </span>
-                      <span className="col-span-2 text-right font-mono font-bold text-white">
-                        {item.cargaHoraria}
-                      </span>
-                    </div>
-                  ))}
+                        <span className="col-span-8 font-medium text-white/95 pr-2">
+                          {item.titulo}
+                        </span>
+                        <span className="col-span-2 text-right font-mono font-bold text-white">
+                          {item.cargaHoraria}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {!mobileGradeUnlocked && (
+                    <div
+                      className="lg:hidden pointer-events-none absolute bottom-0 inset-x-0 h-12 bg-gradient-to-t from-[#121217] via-[#121217]/80 to-transparent"
+                      aria-hidden="true"
+                    />
+                  )}
                 </div>
 
-                <div className="bg-[#1A0609]/95 border-t border-[#ED101C]/30 px-3 sm:px-4 py-2 flex items-center justify-between text-[10.5px] sm:text-[11px] font-mono">
-                  <span className="text-white/75">Role a lista • 11 módulos completos</span>
-                  <span className="font-extrabold text-[#FF6B73]">200h Certificadas</span>
+                <div className="bg-[#1A0609]/95 border-t border-[#ED101C]/30 px-3 sm:px-4 py-2 flex items-center justify-between gap-2 text-[10.5px] sm:text-[11px] font-mono">
+                  <button
+                    type="button"
+                    onClick={() => setMobileGradeUnlocked((prev) => !prev)}
+                    className={`lg:hidden inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-bold transition-colors ${
+                      mobileGradeUnlocked
+                        ? 'bg-[#ED101C] border-[#FF7A83]/60 text-white'
+                        : 'bg-white/[0.06] border-white/15 text-white/85 hover:border-[#ED101C]/60'
+                    }`}
+                  >
+                    {mobileGradeUnlocked ? (
+                      <>
+                        <Unlock className="w-3 h-3 shrink-0" />
+                        <span>Rolagem livre • Toque p/ travar</span>
+                      </>
+                    ) : (
+                      <>
+                        <Lock className="w-3 h-3 text-[#FF6B73] shrink-0" />
+                        <span>Toque para rolar 11 módulos</span>
+                      </>
+                    )}
+                  </button>
+                  <span className="hidden lg:inline text-white/75">
+                    Role a lista • 11 módulos completos
+                  </span>
+                  <span className="font-extrabold text-[#FF6B73] shrink-0">200h Certificadas</span>
                 </div>
               </div>
 
