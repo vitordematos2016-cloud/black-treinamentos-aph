@@ -5553,7 +5553,7 @@ export default function AdminDashboard({ onNavigateProject }) {
                                   )}
                                 </div>
                                 <strong className="text-sm text-white block">
-                                  {j.alunoNome || 'VITOR MATOS'} {j.alunoCpf ? `(${j.alunoCpf})` : ''}
+                                  {j.alunoNome || 'ALUNO APH'} {j.alunoCpf ? `(${j.alunoCpf})` : ''}
                                 </strong>
                                 <p className="text-xs text-white/60">
                                   {j.detalhes}

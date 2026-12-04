@@ -609,28 +609,21 @@ export const CLASS_SATURDAYS = [
 ];
 
 export const FREQUENCIA_PRESENCIAL_DEMO = {
-  totalSabadosRealizados: 16,
-  presencasConfirmadas: 14,
-  faltasJustificadas: 1,
-  faltasNaoJustificadas: 1,
-  percentualAtual: 88,
+  totalSabadosRealizados: 0,
+  presencasConfirmadas: 0,
+  faltasJustificadas: 0,
+  faltasNaoJustificadas: 0,
+  percentualAtual: 0,
   minimoExigido: 75,
-  ultimosSabados: [
-    { data: '13/02/2027', tema: 'Aula Inaugural • Mód. 01 Introdução ao APH', status: 'presente' },
-    { data: '20/02/2027', tema: 'Mód. 02 Anatomia e Fisiologia Aplicada', status: 'presente' },
-    { data: '27/02/2027', tema: 'Mód. 03 Avaliação da Vítima (XABCDE)', status: 'presente' },
-    { data: '06/03/2027', tema: 'Mód. 04 Prática de SBV e DEA (Unicesumar)', status: 'presente' },
-    { data: '13/03/2027', tema: 'Mód. 05 Vias Aéreas e Ventilação', status: 'justificada' },
-    { data: '20/03/2027', tema: 'Mód. 06 Controle de Hemorragias e Torniquete', status: 'presente' },
-  ],
+  ultimosSabados: [],
 };
 
 export const PARCELAS_FINANCEIRO_DEMO = [
-  { numero: 1, vencimento: '10/02/2027', valor: 'R$ 200,00', status: 'paga', metodo: 'PIX' },
-  { numero: 2, vencimento: '10/03/2027', valor: 'R$ 200,00', status: 'paga', metodo: 'PIX' },
-  { numero: 3, vencimento: '10/04/2027', valor: 'R$ 200,00', status: 'paga', metodo: 'Cartão' },
-  { numero: 4, vencimento: '10/05/2027', valor: 'R$ 200,00', status: 'paga', metodo: 'PIX' },
-  { numero: 5, vencimento: '10/06/2027', valor: 'R$ 200,00', status: 'aberta', metodo: 'Boleto / PIX' },
+  { numero: 1, vencimento: '10/02/2027', valor: 'R$ 200,00', status: 'aberta', metodo: 'Boleto / PIX' },
+  { numero: 2, vencimento: '10/03/2027', valor: 'R$ 200,00', status: 'futura', metodo: 'Boleto / PIX' },
+  { numero: 3, vencimento: '10/04/2027', valor: 'R$ 200,00', status: 'futura', metodo: 'Boleto / PIX' },
+  { numero: 4, vencimento: '10/05/2027', valor: 'R$ 200,00', status: 'futura', metodo: 'Boleto / PIX' },
+  { numero: 5, vencimento: '10/06/2027', valor: 'R$ 200,00', status: 'futura', metodo: 'Boleto / PIX' },
   { numero: 6, vencimento: '10/07/2027', valor: 'R$ 200,00', status: 'futura', metodo: 'Boleto / PIX' },
   { numero: 7, vencimento: '10/08/2027', valor: 'R$ 200,00', status: 'futura', metodo: 'Boleto / PIX' },
   { numero: 8, vencimento: '10/09/2027', valor: 'R$ 200,00', status: 'futura', metodo: 'Boleto / PIX' },

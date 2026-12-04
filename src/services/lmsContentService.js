@@ -50,7 +50,7 @@ const STORAGE_KEYS = {
   LIVE_PRESENCE: 'black_aph_live_presence_v1',
   ADMIN_PROFILE: 'black_aph_admin_profile_v1',
   LOCK_MIGRATION: 'black_aph_module_lock_migration_v2',
-  CLEAN_BASELINE: 'black_aph_clean_baseline_20261204_v1',
+  CLEAN_BASELINE: 'black_aph_clean_baseline_20261204_v2',
   LESSON_RATINGS: 'black_aph_lesson_ratings_v1',
   LESSON_COMMENTS: 'black_aph_lesson_comments_v1',
   CHAT_NOTIFICATIONS: 'black_aph_chat_notifications_v1',
@@ -109,6 +109,10 @@ function ensureCleanBaselineReset() {
       STORAGE_KEYS.EXPENSES_ADMIN,
       STORAGE_KEYS.ATTENDANCE_ADMIN,
       'black_aph_confirmed_days_v1',
+      'black_aph_overdue_slice_v2',
+      'black_aph_installments_200_v1',
+      'black_aph_fix_future_status_v1',
+      'black_aph_clean_baseline_20261204_v1',
       STORAGE_KEYS.ONLINE_ATTENDANCE,
       STORAGE_KEYS.LIVE_PRESENCE,
       STORAGE_KEYS.LESSON_RATINGS,
@@ -116,7 +120,14 @@ function ensureCleanBaselineReset() {
       STORAGE_KEYS.CHAT_NOTIFICATIONS,
       STORAGE_KEYS.STUDENT_PASSWORDS,
     ];
-    exactKeysToClear.forEach((k) => localStorage.removeItem(k));
+    exactKeysToClear.forEach((k) => {
+      localStorage.removeItem(k);
+      try {
+        window.sessionStorage?.removeItem(k);
+      } catch {
+        // ignora
+      }
+    });
 
     const prefixesToClear = [
       `${STORAGE_KEYS.PROGRESS}_`,
@@ -451,81 +462,31 @@ export function loadStudentInstallments(studentId = 'demo-student-001') {
       ? STORAGE_KEYS.INSTALLMENTS
       : `${STORAGE_KEYS.INSTALLMENTS}_${sid}`;
 
-  const OVERDUE_DEMO_FLAG = 'black_aph_overdue_slice_v2';
-  const PRICE_200_MIGRATION_FLAG = 'black_aph_installments_200_v1';
   const parsed = safeRead(storageKey, null);
   if (Array.isArray(parsed) && parsed.length > 0) {
-    let working = parsed;
-    let changed = false;
-
-    try {
-      // Migração oficial de mensalidade para R$ 200,00 (10x = R$ 2.000,00 total)
-      if (sid === 'demo-student-001' && !localStorage.getItem(PRICE_200_MIGRATION_FLAG)) {
-        localStorage.setItem(PRICE_200_MIGRATION_FLAG, '1');
-        working = working.map((p) =>
-          p.valor === 'R$ 180,00' || p.valorCentavos === 18000 || !p.valorCentavos
-            ? { ...p, valor: 'R$ 200,00', valorCentavos: 20000 }
-            : p
-        );
-        changed = true;
-      }
-
-      if (sid === 'demo-student-001' && !localStorage.getItem(OVERDUE_DEMO_FLAG)) {
-        localStorage.setItem(OVERDUE_DEMO_FLAG, '1');
-      }
-      if (sid === 'demo-student-001' && !localStorage.getItem('black_aph_fix_future_status_v1')) {
-        localStorage.setItem('black_aph_fix_future_status_v1', '1');
-        working = working.map((p) => {
-          if (p.status === 'atrasada' && typeof p.vencimento === 'string') {
-            const [d, m, y] = p.vencimento.split('/').map(Number);
-            const due = new Date(y, m - 1, d);
-            const today = new Date();
-            if (due > today) {
-              return { ...p, status: p.numero === 5 ? 'aberta' : p.numero < 5 ? 'paga' : 'futura' };
-            }
-          }
-          return p;
-        });
-        changed = true;
-      }
-
-      if (changed) {
-        safeWrite(storageKey, working);
-      }
-    } catch {
-      // ignora
-    }
-    return working;
+    return parsed.map((p) => ({
+      ...p,
+      valor: p.valor || 'R$ 200,00',
+      valorCentavos: p.valorCentavos || 20000,
+    }));
   }
 
   const allStudents = loadAdminStudents();
   const targetStudent = allStudents.find((s) => s.id === sid);
   const paidCount =
-    typeof targetStudent?.parcelasPagas === 'number'
-      ? targetStudent.parcelasPagas
-      : sid === 'demo-student-001'
-        ? 4
-        : 0;
+    typeof targetStudent?.parcelasPagas === 'number' ? targetStudent.parcelasPagas : 0;
   const hasPendingOverdue = targetStudent?.statusFinanceiro === 'Pendente';
 
   const seeded = PARCELAS_FINANCEIRO_DEMO.map((p, idx) => {
-    let status = p.status;
-    let metodo = p.metodo;
-    let pagoEm = p.status === 'paga' ? `${p.vencimento} às 14:20` : '';
-    if (sid !== 'demo-student-001') {
-      if (idx < paidCount) {
-        status = 'paga';
-        metodo = idx % 3 === 1 ? 'Cartão de Crédito' : idx % 3 === 2 ? 'Dinheiro' : 'PIX';
-        pagoEm = `${p.vencimento} às 14:20`;
-      } else if (idx === paidCount) {
-        status = hasPendingOverdue ? 'atrasada' : 'aberta';
-        metodo = 'Boleto / PIX';
-        pagoEm = '';
-      } else {
-        status = 'futura';
-        metodo = 'Boleto / PIX';
-        pagoEm = '';
-      }
+    let status = 'futura';
+    let metodo = 'Boleto / PIX';
+    let pagoEm = '';
+    if (idx < paidCount) {
+      status = 'paga';
+      metodo = idx % 3 === 1 ? 'Cartão de Crédito' : idx % 3 === 2 ? 'Dinheiro' : 'PIX';
+      pagoEm = `${p.vencimento} às 14:20`;
+    } else if (idx === paidCount) {
+      status = hasPendingOverdue ? 'atrasada' : 'aberta';
     }
     return {
       ...p,
@@ -541,15 +502,6 @@ export function loadStudentInstallments(studentId = 'demo-student-001') {
       boletoDataUrl: '',
     };
   });
-  try {
-    if (sid === 'demo-student-001') {
-      localStorage.setItem(OVERDUE_DEMO_FLAG, '1');
-      localStorage.setItem(PRICE_200_MIGRATION_FLAG, '1');
-      localStorage.setItem('black_aph_fix_future_status_v1', '1');
-    }
-  } catch {
-    // ignora
-  }
   return seeded;
 }
 
@@ -942,7 +894,10 @@ export async function registerStudentFirstAccess({
 
     const st = res.studentRow || {};
     const session = {
-      id: res.profile?.aluno_id || st.id,
+      id:
+        res.profile?.aluno_id ||
+        st.id ||
+        (res.profile?.user_id ? `preview-${res.profile.user_id}` : 'student-preview'),
       nome: (fullName || st.nome || res.profile?.nome || 'ALUNO APH').toUpperCase(),
       cpf: st.cpf || (cleaned.includes('@') ? '' : cleaned),
       email: st.email || res.profile?.email || '',
@@ -1008,7 +963,10 @@ export async function authenticateStudent({
     if (!res.ok) return res;
     const st = res.studentRow || {};
     const session = {
-      id: res.profile?.aluno_id || st.id,
+      id:
+        res.profile?.aluno_id ||
+        st.id ||
+        (res.profile?.user_id ? `preview-${res.profile.user_id}` : 'student-preview'),
       nome: st.nome || res.profile?.nome || 'ALUNO APH',
       cpf: st.cpf || (!cleaned.includes('@') ? cleaned : ''),
       email: st.email || res.profile?.email || '',
@@ -1037,10 +995,10 @@ export async function authenticateStudent({
 
   const session = {
     id: studentId,
-    nome: demoStudent?.nome || 'VITOR MATOS',
-    cpf: isCpf ? cleaned : demoStudent?.cpf || '108.492.739-00',
-    email: demoStudent?.email || (cleaned.includes('@') ? cleaned : 'vitor.matos@aluno.blackaph.com.br'),
-    telefone: demoStudent?.telefone || '(45) 99837-8795',
+    nome: demoStudent?.nome || 'ALUNO DEMONSTRATIVO',
+    cpf: isCpf ? cleaned : demoStudent?.cpf || '000.000.000-00',
+    email: demoStudent?.email || (cleaned.includes('@') ? cleaned : 'aluno.demo@blackaph.com.br'),
+    telefone: demoStudent?.telefone || '(45) 99999-0000',
     turma: CURSO_OFICIAL_200H.turma,
     provider: 'demo',
     rememberMe: Boolean(rememberMe),
@@ -1056,10 +1014,10 @@ export function loginAsDemoStudent() {
   const demoStudent = students.find((s) => s.id === 'demo-student-001');
   const session = {
     id: 'demo-student-001',
-    nome: demoStudent?.nome || 'VITOR MATOS',
-    cpf: demoStudent?.cpf || '108.492.739-00',
-    email: demoStudent?.email || 'vitor.matos@aluno.blackaph.com.br',
-    telefone: demoStudent?.telefone || '(45) 99837-8795',
+    nome: demoStudent?.nome || 'ALUNO DEMONSTRATIVO',
+    cpf: demoStudent?.cpf || '000.000.000-00',
+    email: demoStudent?.email || 'aluno.demo@blackaph.com.br',
+    telefone: demoStudent?.telefone || '(45) 99999-0000',
     turma: CURSO_OFICIAL_200H.turma,
     provider: 'demo',
     loggedAt: new Date().toISOString(),

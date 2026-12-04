@@ -25,8 +25,8 @@ import { BRAND_CONFIG } from '../data/blackData';
  */
 export function buildReceiptCode(
   parcela,
-  studentName = 'VITOR MATOS',
-  studentCpf = '108.492.739-00',
+  studentName = 'ALUNO APH',
+  studentCpf = '000.000.000-00',
   existingCodes = []
 ) {
   if (
@@ -101,8 +101,8 @@ const escapeHtml = (value = '') =>
 
 export default function PaymentReceiptModal({
   parcela,
-  studentName = 'VITOR MATOS',
-  studentCpf = '108.492.739-00',
+  studentName = 'ALUNO APH',
+  studentCpf = '000.000.000-00',
   onClose,
 }) {
   if (!parcela) return null;
