@@ -558,22 +558,25 @@ export const ATIVIDADES_INICIAIS_200H = [
   {
     id: 'atv-1',
     modulo: 'Mód. 03',
+    moduleNumber: '03',
     titulo: 'Estudo de Caso — Avaliação Primária (XABCDE) e Sinais Vitais',
-    prazo: 'Concluída em 10/04/2027',
-    status: 'concluida',
+    prazo: 'Concluir Módulo 03 para registrar entrega',
+    status: 'pendente',
     tipo: 'Estudo de Caso',
   },
   {
     id: 'atv-2',
     modulo: 'Mód. 04',
+    moduleNumber: '04',
     titulo: 'Prática Supervisionada — RCP de Alta Qualidade e Uso do DEA',
-    prazo: 'Concluída em 08/05/2027',
-    status: 'concluida',
+    prazo: 'Concluir Módulo 04 para registrar prática',
+    status: 'pendente',
     tipo: 'Aula Prática',
   },
   {
     id: 'atv-3',
     modulo: 'Mód. 07',
+    moduleNumber: '07',
     titulo: 'Atividade Prática — Prancha Rígida, Colar Cervical e Imobilizações',
     prazo: 'Entrega / Prática até 24/07/2027',
     status: 'pendente',
@@ -582,12 +585,27 @@ export const ATIVIDADES_INICIAIS_200H = [
   {
     id: 'atv-4',
     modulo: 'Mód. 11',
+    moduleNumber: '11',
     titulo: 'Avaliação Final de Aprendizagem — Curso de Socorrista (200h)',
     prazo: 'Obrigatória (mínimo 70%) para liberar Certificado 200h',
     status: 'pendente',
     tipo: 'Avaliação Online',
     opensQuiz: true,
   },
+];
+
+export const CLASS_SATURDAYS = [
+  { iso: '2027-02-13', label: '13/02/2027 — Aula Inaugural e Legislação APH (Mód. 01)' },
+  { iso: '2027-02-27', label: '27/02/2027 — Anatomia e Fisiologia Humana (Mód. 02)' },
+  { iso: '2027-03-13', label: '13/03/2027 — Avaliação da Vítima XABCDE (Mód. 03)' },
+  { iso: '2027-03-27', label: '27/03/2027 — Suporte Básico de Vida e DEA (Mód. 04)' },
+  { iso: '2027-04-17', label: '17/04/2027 — Vias Aéreas e Ventilação (Mód. 05)' },
+  { iso: '2027-05-08', label: '08/05/2027 — Hemorragias e Torniquete (Mód. 06)' },
+  { iso: '2027-06-05', label: '05/06/2027 — Traumatismos e Imobilizações (Mód. 07)' },
+  { iso: '2027-07-03', label: '03/07/2027 — Urgências Clínicas (Mód. 08)' },
+  { iso: '2027-08-07', label: '07/08/2027 — Emergências Pediátricas (Mód. 09)' },
+  { iso: '2027-09-04', label: '04/09/2027 — Resgate e Transporte de Vítimas (Mód. 10)' },
+  { iso: '2027-10-16', label: '16/10/2027 — Simulação Realística Final 200h (Mód. 11)' },
 ];
 
 export const FREQUENCIA_PRESENCIAL_DEMO = {

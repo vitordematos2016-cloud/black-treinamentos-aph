@@ -194,9 +194,15 @@ export function saveStudentSession(session, rememberMe) {
   }
 }
 
-export function loadStudentProgress() {
+function getScopedStudentKey(baseKey, studentId = 'demo-student-001') {
+  const sid = studentId || 'demo-student-001';
+  return sid === 'demo-student-001' ? baseKey : `${baseKey}_${sid}`;
+}
+
+export function loadStudentProgress(studentId = 'demo-student-001') {
   ensureModuleLockPolicyMigration();
-  const parsed = safeRead(STORAGE_KEYS.PROGRESS, null);
+  const storageKey = getScopedStudentKey(STORAGE_KEYS.PROGRESS, studentId);
+  const parsed = safeRead(storageKey, null);
   if (parsed) {
     const completedModuleIds = Array.isArray(parsed.completedModuleIds)
       ? parsed.completedModuleIds
@@ -218,25 +224,30 @@ export function loadStudentProgress() {
   };
 }
 
-export function saveStudentProgress(progress) {
-  safeWrite(STORAGE_KEYS.PROGRESS, progress);
+export function saveStudentProgress(progress, studentId = 'demo-student-001') {
+  const storageKey = getScopedStudentKey(STORAGE_KEYS.PROGRESS, studentId);
+  safeWrite(storageKey, progress);
 }
 
-export function loadModuleNotes() {
-  return safeRead(STORAGE_KEYS.NOTES, {});
+export function loadModuleNotes(studentId = 'demo-student-001') {
+  const storageKey = getScopedStudentKey(STORAGE_KEYS.NOTES, studentId);
+  return safeRead(storageKey, {});
 }
 
-export function saveModuleNotes(notesMap) {
-  safeWrite(STORAGE_KEYS.NOTES, notesMap);
+export function saveModuleNotes(notesMap, studentId = 'demo-student-001') {
+  const storageKey = getScopedStudentKey(STORAGE_KEYS.NOTES, studentId);
+  safeWrite(storageKey, notesMap);
 }
 
-export function loadLessonRatings() {
-  const parsed = safeRead(STORAGE_KEYS.LESSON_RATINGS, {});
+export function loadLessonRatings(studentId = 'demo-student-001') {
+  const storageKey = getScopedStudentKey(STORAGE_KEYS.LESSON_RATINGS, studentId);
+  const parsed = safeRead(storageKey, {});
   return parsed && typeof parsed === 'object' ? parsed : {};
 }
 
-export function saveLessonRatings(ratingsMap) {
-  safeWrite(STORAGE_KEYS.LESSON_RATINGS, ratingsMap);
+export function saveLessonRatings(ratingsMap, studentId = 'demo-student-001') {
+  const storageKey = getScopedStudentKey(STORAGE_KEYS.LESSON_RATINGS, studentId);
+  safeWrite(storageKey, ratingsMap);
 }
 
 export function loadLessonComments() {
@@ -437,7 +448,11 @@ export function loadStudentInstallments(studentId = 'demo-student-001') {
   const allStudents = loadAdminStudents();
   const targetStudent = allStudents.find((s) => s.id === sid);
   const paidCount =
-    typeof targetStudent?.parcelasPagas === 'number' ? targetStudent.parcelasPagas : 4;
+    typeof targetStudent?.parcelasPagas === 'number'
+      ? targetStudent.parcelasPagas
+      : sid === 'demo-student-001'
+        ? 4
+        : 0;
   const hasPendingOverdue = targetStudent?.statusFinanceiro === 'Pendente';
 
   const seeded = PARCELAS_FINANCEIRO_DEMO.map((p, idx) => {
@@ -1165,7 +1180,7 @@ function buildDefaultOnlineAttendanceSeed() {
           return;
         }
 
-        if (modIdx < modsDone) {
+        if (modsDone > 0 && modIdx < modsDone) {
           const pct = Math.min(100, 92 + ((stIdx + modIdx + aIdx) % 8));
           mapForStudent[aula.id] = {
             pct,
@@ -1175,7 +1190,7 @@ function buildDefaultOnlineAttendanceSeed() {
             completedAt: baseStamp,
             updatedAt: baseStamp,
           };
-        } else if (modIdx === modsDone && aIdx === 0) {
+        } else if (modsDone > 0 && modIdx === modsDone && aIdx === 0) {
           const pct = 35 + ((stIdx * 17) % 45);
           mapForStudent[aula.id] = {
             pct,

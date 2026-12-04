@@ -62,7 +62,7 @@ import OfficialCertificateViewer from './OfficialCertificateViewer';
 import PaymentReceiptModal, { buildReceiptCode } from './PaymentReceiptModal';
 import AdminLoginScreen from './AdminLoginScreen';
 import { resolveBatchMaterialTarget } from '../utils/batchMaterialMapper';
-import { MODULOS_200H_ESTRUTURADOS } from '../data/courseContent200h';
+import { MODULOS_200H_ESTRUTURADOS, CLASS_SATURDAYS } from '../data/courseContent200h';
 import {
   KpiSparklineChart,
   RevenueProfitChart,
@@ -236,20 +236,6 @@ const REVENUE_DATA_12M = [
   { mes: 'Nov', faturamento: 9200, despesas: 4000, lucro: 5200 },
   { mes: 'Dez', faturamento: 10100, despesas: 4300, lucro: 5800 },
   ...REVENUE_DATA_6M,
-];
-
-const CLASS_SATURDAYS = [
-  { iso: '2027-02-13', label: '13/02/2027 — Aula Inaugural e Legislação APH (Mód. 01)' },
-  { iso: '2027-02-27', label: '27/02/2027 — Anatomia e Fisiologia Humana (Mód. 02)' },
-  { iso: '2027-03-13', label: '13/03/2027 — Avaliação da Vítima XABCDE (Mód. 03)' },
-  { iso: '2027-03-27', label: '27/03/2027 — Suporte Básico de Vida e DEA (Mód. 04)' },
-  { iso: '2027-04-17', label: '17/04/2027 — Vias Aéreas e Ventilação (Mód. 05)' },
-  { iso: '2027-05-08', label: '08/05/2027 — Hemorragias e Torniquete (Mód. 06)' },
-  { iso: '2027-06-05', label: '05/06/2027 — Traumatismos e Imobilizações (Mód. 07)' },
-  { iso: '2027-07-03', label: '03/07/2027 — Urgências Clínicas (Mód. 08)' },
-  { iso: '2027-08-07', label: '07/08/2027 — Emergências Pediátricas (Mód. 09)' },
-  { iso: '2027-09-04', label: '04/09/2027 — Resgate e Transporte de Vítimas (Mód. 10)' },
-  { iso: '2027-10-16', label: '16/10/2027 — Simulação Realística Final 200h (Mód. 11)' },
 ];
 
 const getActiveWorkingSaturdayIso = () => {
@@ -672,16 +658,26 @@ export default function AdminDashboard({ onNavigateProject }) {
       email: newStudent.email.trim() || 'aluno@blackaph.com.br',
       telefone: cleanPhone,
       turma: 'Turma 13/02/2027 • Sábados',
-      parcelasPagas: 1,
+      parcelasPagas: 0,
       parcelasTotal: 10,
-      frequenciaPct: 100,
+      frequenciaPct: 0,
       progressoPct: 0,
+      modulosConcluidos: 0,
       statusFinanceiro: 'Em dia',
       dataMatricula: new Date().toLocaleDateString('pt-BR'),
     };
     const next = [created, ...students];
     setStudents(next);
     saveAdminStudents(next);
+    const freshInstallments = loadStudentInstallments(created.id).map((p, idx) => ({
+      ...p,
+      status: idx === 0 ? 'aberta' : 'futura',
+      metodo: 'Boleto / PIX',
+      pagoEm: '',
+      recebidoPor: '',
+      observacaoPagamento: '',
+    }));
+    saveStudentInstallments(freshInstallments, created.id);
     setNewStudent({ nome: '', cpf: '', email: '', telefone: '' });
     setShowNewStudentForm(false);
     setShowCelebration(true);
@@ -1117,12 +1113,16 @@ export default function AdminDashboard({ onNavigateProject }) {
     );
     if (confirmedIsoList.length === 0) return;
     const updatedStudents = students.map((st) => {
+      const markedDays = confirmedIsoList.filter((iso) => Boolean(nextMap[iso]?.[st.id]));
+      if (markedDays.length === 0) {
+        return { ...st, frequenciaPct: 0 };
+      }
       let okCount = 0;
-      confirmedIsoList.forEach((iso) => {
-        const val = nextMap[iso]?.[st.id] || 'presente';
+      markedDays.forEach((iso) => {
+        const val = nextMap[iso][st.id];
         if (val === 'presente' || val === 'justificada') okCount += 1;
       });
-      const pct = Math.round((okCount / confirmedIsoList.length) * 100);
+      const pct = Math.round((okCount / markedDays.length) * 100);
       return { ...st, frequenciaPct: pct };
     });
     setStudents(updatedStudents);

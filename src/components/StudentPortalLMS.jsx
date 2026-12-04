@@ -64,6 +64,7 @@ import { BRAND_CONFIG, getWhatsAppUrl } from '../data/blackData';
 import {
   FREQUENCIA_PRESENCIAL_DEMO,
   QUIZ_QUESTIONS_200H,
+  CLASS_SATURDAYS,
 } from '../data/courseContent200h';
 import {
   getCourseCatalog200h,
@@ -88,6 +89,8 @@ import {
   saveReadChatNotifIds,
   loadAbsenceJustifications,
   saveAbsenceJustifications,
+  loadAttendanceMap,
+  loadConfirmedAttendanceDays,
   loadAnnouncements,
   loadReadNoticeIds,
   saveReadNoticeIds,
@@ -167,9 +170,20 @@ export default function StudentPortalLMS({ onBackToLanding }) {
   // Filtros e Progresso Persistente
   const [searchQuery, setSearchQuery] = useState('');
   const [moduleFilter, setModuleFilter] = useState('todos'); // 'todos' | 'pendentes' | 'concluidos'
-  const [progressState, setProgressState] = useState(() => loadStudentProgress());
-  const [moduleNotes, setModuleNotes] = useState(() => loadModuleNotes());
-  const [lessonRatings, setLessonRatings] = useState(() => loadLessonRatings());
+  const [progressState, setProgressState] = useState(() =>
+    loadStudentProgress(loadStudentSession()?.id || 'demo-student-001')
+  );
+  const [moduleNotes, setModuleNotes] = useState(() =>
+    loadModuleNotes(loadStudentSession()?.id || 'demo-student-001')
+  );
+  const [lessonRatings, setLessonRatings] = useState(() =>
+    loadLessonRatings(loadStudentSession()?.id || 'demo-student-001')
+  );
+  const hydratedStudentIdRef = useRef(loadStudentSession()?.id || '');
+  const [attendanceMap, setAttendanceMap] = useState(() => loadAttendanceMap());
+  const [confirmedAttendanceDays, setConfirmedAttendanceDays] = useState(() =>
+    loadConfirmedAttendanceDays()
+  );
   const [hoverRating, setHoverRating] = useState(0);
   const [lessonComments, setLessonComments] = useState(() => loadLessonComments());
   const [commentDraft, setCommentDraft] = useState('');
@@ -285,16 +299,19 @@ export default function StudentPortalLMS({ onBackToLanding }) {
   }, [toast]);
 
   useEffect(() => {
-    saveStudentProgress(progressState);
-  }, [progressState]);
+    if (!session?.id || hydratedStudentIdRef.current !== session.id) return;
+    saveStudentProgress(progressState, session.id);
+  }, [progressState, session?.id]);
 
   useEffect(() => {
-    saveModuleNotes(moduleNotes);
-  }, [moduleNotes]);
+    if (!session?.id || hydratedStudentIdRef.current !== session.id) return;
+    saveModuleNotes(moduleNotes, session.id);
+  }, [moduleNotes, session?.id]);
 
   useEffect(() => {
-    saveLessonRatings(lessonRatings);
-  }, [lessonRatings]);
+    if (!session?.id || hydratedStudentIdRef.current !== session.id) return;
+    saveLessonRatings(lessonRatings, session.id);
+  }, [lessonRatings, session?.id]);
 
   useEffect(() => {
     saveLessonComments(lessonComments);
@@ -306,6 +323,10 @@ export default function StudentPortalLMS({ onBackToLanding }) {
 
   useEffect(() => {
     if (session?.id) {
+      hydratedStudentIdRef.current = session.id;
+      setProgressState(loadStudentProgress(session.id));
+      setModuleNotes(loadModuleNotes(session.id));
+      setLessonRatings(loadLessonRatings(session.id));
       setReadNoticeIds(loadReadNoticeIds(session.id));
       setReadChatNotifIds(loadReadChatNotifIds(session.id));
       setAvatarUrl(loadStudentAvatar(session.id));
@@ -314,6 +335,8 @@ export default function StudentPortalLMS({ onBackToLanding }) {
       setNewPwd('');
       setConfirmNewPwd('');
       setPwdFeedback(null);
+    } else {
+      hydratedStudentIdRef.current = '';
     }
   }, [session?.id]);
 
@@ -332,9 +355,14 @@ export default function StudentPortalLMS({ onBackToLanding }) {
       setModulos(loadCourseModules200h());
       setAnnouncements(loadAnnouncements());
       setJustifications(loadAbsenceJustifications());
+      setAttendanceMap(loadAttendanceMap());
+      setConfirmedAttendanceDays(loadConfirmedAttendanceDays());
       setLessonComments(loadLessonComments());
       setChatNotifications(loadChatNotifications());
       if (latestSession?.id) {
+        setProgressState(loadStudentProgress(latestSession.id));
+        setModuleNotes(loadModuleNotes(latestSession.id));
+        setLessonRatings(loadLessonRatings(latestSession.id));
         setReadChatNotifIds(loadReadChatNotifIds(latestSession.id));
         setCertRequest(getStudentCertificateRequest(latestSession.id));
         if (session && (latestSession.nome !== session.nome || latestSession.cpf !== session.cpf)) {
@@ -484,6 +512,67 @@ export default function StudentPortalLMS({ onBackToLanding }) {
     };
   };
 
+  const attendanceSummary = useMemo(() => {
+    const sid = session?.id;
+    if (!sid || sid === 'demo-student-001') {
+      return FREQUENCIA_PRESENCIAL_DEMO;
+    }
+
+    const recordedDays = CLASS_SATURDAYS.filter(
+      (sat) => Boolean(confirmedAttendanceDays?.[sat.iso]) && Boolean(attendanceMap?.[sat.iso]?.[sid])
+    );
+
+    if (recordedDays.length === 0) {
+      return {
+        totalSabadosRealizados: 0,
+        presencasConfirmadas: 0,
+        faltasJustificadas: 0,
+        faltasNaoJustificadas: 0,
+        percentualAtual: 0,
+        minimoExigido: 75,
+        ultimosSabados: [],
+      };
+    }
+
+    let presencas = 0;
+    let justificadas = 0;
+    let faltas = 0;
+    const ultimosSabados = recordedDays.map((sat) => {
+      const status = attendanceMap[sat.iso][sid];
+      if (status === 'presente') presencas += 1;
+      else if (status === 'justificada') justificadas += 1;
+      else faltas += 1;
+
+      const [datePart, temaPart] = sat.label.split(' — ');
+      return {
+        data: datePart || sat.iso,
+        tema: temaPart || sat.label,
+        status,
+      };
+    });
+
+    const percentualAtual = Math.round(((presencas + justificadas) / recordedDays.length) * 100);
+    return {
+      totalSabadosRealizados: recordedDays.length,
+      presencasConfirmadas: presencas,
+      faltasJustificadas: justificadas,
+      faltasNaoJustificadas: faltas,
+      percentualAtual,
+      minimoExigido: 75,
+      ultimosSabados,
+    };
+  }, [session?.id, attendanceMap, confirmedAttendanceDays]);
+
+  const myJustifications = useMemo(() => {
+    if (!session?.id) return [];
+    const cpfDigits = String(session.cpf || '').replace(/\D/g, '');
+    return justifications.filter(
+      (item) =>
+        item?.alunoId === session.id ||
+        (cpfDigits && String(item?.alunoCpf || '').replace(/\D/g, '') === cpfDigits)
+    );
+  }, [justifications, session?.id, session?.cpf]);
+
   const progressStats = useMemo(() => {
     const totalHours = modulos.reduce((acc, m) => acc + m.cargaHorariaHoras, 0);
     const completedHours = modulos.reduce(
@@ -509,7 +598,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
         : null;
 
     const teacherUnlockedCount = modulos.filter((m) => Boolean(m.liberadoProfessor)).length;
-    const attendanceOk = FREQUENCIA_PRESENCIAL_DEMO.percentualAtual >= curso.frequenciaMinimaPct;
+    const attendanceOk = attendanceSummary.percentualAtual >= curso.frequenciaMinimaPct;
     const modulesOk = completedCount === totalCount;
     const requirementsMet = modulesOk && attendanceOk && quizPassed;
     const certificateAuthorized = certRequest?.status === 'approved';
@@ -536,7 +625,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
       requirementsMet,
       certificateUnlocked: requirementsMet && certificateAuthorized,
     };
-  }, [modulos, completedModuleIds, quizPassed, curso.frequenciaMinimaPct, certRequest?.status]);
+  }, [modulos, completedModuleIds, quizPassed, attendanceSummary.percentualAtual, curso.frequenciaMinimaPct, certRequest?.status]);
 
   const allMaterials200h = useMemo(
     () =>
@@ -1123,7 +1212,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
       studentCpf: session.cpf || '',
       turma: curso.turma,
       modulosConcluidos: progressStats.completedCount,
-      frequenciaPct: FREQUENCIA_PRESENCIAL_DEMO.percentualAtual,
+      frequenciaPct: attendanceSummary.percentualAtual,
       notaProvaPct: progressState.quizBestPct || 100,
       status: 'pending',
       requestedAt: new Date().toLocaleDateString('pt-BR'),
@@ -1630,7 +1719,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
             <div><strong>Carga Horária Total:</strong> 200 horas (11 módulos teóricos e práticos)</div>
             <div><strong>Período da Turma:</strong> 13/02/2027 a 16/10/2027 (duração de 8 meses)</div>
             <div><strong>Dias e Local:</strong> Sábados à tarde — Prédio da Unicesumar, Guaraniaçu – PR</div>
-            <div><strong>Situação Atual:</strong> ${progressStats.completedCount}/11 módulos concluídos (${progressStats.completedHours}h/200h) • Frequência presencial: ${FREQUENCIA_PRESENCIAL_DEMO.percentualAtual}%</div>
+            <div><strong>Situação Atual:</strong> ${progressStats.completedCount}/11 módulos concluídos (${progressStats.completedHours}h/200h) • Frequência presencial: ${attendanceSummary.percentualAtual}%</div>
           </div>
 
           <p>
@@ -4064,7 +4153,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                     }`}
                 >
                   <UserCheck className="w-4 h-4 shrink-0" />
-                  <span>Presença ({FREQUENCIA_PRESENCIAL_DEMO.percentualAtual}%)</span>
+                  <span>Presença ({attendanceSummary.percentualAtual}%)</span>
                 </button>
               </div>
 
@@ -4090,8 +4179,15 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <span className="px-3.5 py-1.5 rounded-full bg-white/[0.05] border border-emerald-500/40 text-emerald-400 text-xs sm:text-sm font-extrabold">
-                        ✓ {FREQUENCIA_PRESENCIAL_DEMO.percentualAtual}% de Presença
+                      <span
+                        className={`px-3.5 py-1.5 rounded-full bg-white/[0.05] border text-xs sm:text-sm font-extrabold ${
+                          attendanceSummary.percentualAtual >= 75
+                            ? 'border-emerald-500/40 text-emerald-400'
+                            : 'border-white/15 text-white/75'
+                        }`}
+                      >
+                        {attendanceSummary.percentualAtual >= 75 ? '✓ ' : ''}
+                        {attendanceSummary.percentualAtual}% de Presença
                       </span>
                       <button
                         type="button"
@@ -4282,13 +4378,13 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                               : 'Abrir Lista de Presenças'}
                           </strong>
                           <span className="text-[11px] text-white/55 block truncate">
-                            {FREQUENCIA_PRESENCIAL_DEMO.ultimosSabados.length} aulas registradas •{' '}
-                            {
-                              FREQUENCIA_PRESENCIAL_DEMO.ultimosSabados.filter(
-                                (s) => s.status === 'presente'
-                              ).length
-                            }{' '}
-                            presenças confirmadas
+                            {attendanceSummary.ultimosSabados.length === 0
+                              ? '0 aulas registradas • Aguardando primeiro sábado presencial'
+                              : `${attendanceSummary.ultimosSabados.length} aulas registradas • ${
+                                  attendanceSummary.ultimosSabados.filter(
+                                    (s) => s.status === 'presente'
+                                  ).length
+                                } presenças confirmadas`}
                           </span>
                         </div>
                       </div>
@@ -4306,28 +4402,45 @@ export default function StudentPortalLMS({ onBackToLanding }) {
 
                     {showAttendanceList && (
                       <div className="px-4 sm:px-5 pb-4 pt-2 border-t border-white/10 space-y-2">
-                        {FREQUENCIA_PRESENCIAL_DEMO.ultimosSabados.map((sab) => (
-                          <div
-                            key={sab.data}
-                            className="p-3.5 rounded-xl bg-[#0D0E14] border border-white/10 flex items-center justify-between gap-3 hover:border-white/20 transition-colors"
-                          >
-                            <div className="min-w-0">
-                              <strong className="text-sm text-white block truncate">
-                                {sab.tema}
-                              </strong>
-                              <span className="text-xs font-mono text-white/50">{sab.data}</span>
-                            </div>
-                            <span
-                              className={`px-3 py-1 rounded-lg text-xs font-bold shrink-0 ${
-                                sab.status === 'presente'
-                                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
-                                  : 'bg-[#ED101C]/15 text-[#FF8C93] border border-[#ED101C]/35'
-                              }`}
-                            >
-                              {sab.status === 'presente' ? '✓ Presente' : 'Justificada'}
-                            </span>
+                        {attendanceSummary.ultimosSabados.length === 0 ? (
+                          <div className="p-4 rounded-xl bg-[#0D0E14] border border-white/10 text-center space-y-1">
+                            <p className="text-sm font-semibold text-white/80">
+                              Nenhuma chamada presencial registrada ainda.
+                            </p>
+                            <p className="text-xs text-white/50">
+                              Sua frequência aparecerá aqui automaticamente após os sábados presenciais na Unicesumar.
+                            </p>
                           </div>
-                        ))}
+                        ) : (
+                          attendanceSummary.ultimosSabados.map((sab) => (
+                            <div
+                              key={sab.data}
+                              className="p-3.5 rounded-xl bg-[#0D0E14] border border-white/10 flex items-center justify-between gap-3 hover:border-white/20 transition-colors"
+                            >
+                              <div className="min-w-0">
+                                <strong className="text-sm text-white block truncate">
+                                  {sab.tema}
+                                </strong>
+                                <span className="text-xs font-mono text-white/50">{sab.data}</span>
+                              </div>
+                              <span
+                                className={`px-3 py-1 rounded-lg text-xs font-bold shrink-0 ${
+                                  sab.status === 'presente'
+                                    ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/35'
+                                    : sab.status === 'justificada'
+                                      ? 'bg-[#ED101C]/15 text-[#FF8C93] border border-[#ED101C]/35'
+                                      : 'bg-red-500/15 text-red-400 border border-red-500/35'
+                                }`}
+                              >
+                                {sab.status === 'presente'
+                                  ? '✓ Presente'
+                                  : sab.status === 'justificada'
+                                    ? 'Justificada'
+                                    : 'Falta'}
+                              </span>
+                            </div>
+                          ))
+                        )}
                       </div>
                     )}
                   </div>
@@ -4346,12 +4459,12 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                         </span>
                         <div className="min-w-0">
                           <strong className="text-sm font-bold text-white block">
-                            Minhas Justificativas Enviadas ({justifications.length})
+                            Minhas Justificativas Enviadas ({myJustifications.length})
                           </strong>
                           <span className="text-[11px] text-white/55 block truncate">
-                            {justifications.length === 0
+                            {myJustifications.length === 0
                               ? 'Zerado • Nenhuma justificativa enviada'
-                              : `${justifications.length} justificativa(s) registrada(s)`}
+                              : `${myJustifications.length} justificativa(s) registrada(s)`}
                           </span>
                         </div>
                       </div>
@@ -4369,7 +4482,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
 
                     {showSentJustifications && (
                       <div className="px-4 sm:px-5 pb-4 pt-2 border-t border-white/10 space-y-2.5">
-                        {justifications.length === 0 ? (
+                        {myJustifications.length === 0 ? (
                           <div className="p-4 rounded-xl bg-[#0D0E14] border border-white/10 text-center space-y-1">
                             <p className="text-sm font-semibold text-white/80">
                               Nenhuma justificativa enviada até o momento.
@@ -4379,7 +4492,7 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                             </p>
                           </div>
                         ) : (
-                          justifications.map((item) => {
+                          myJustifications.map((item) => {
                             const isConfirming = confirmDeleteJustId === item.id;
                             return (
                               <div
@@ -4525,10 +4638,21 @@ export default function StudentPortalLMS({ onBackToLanding }) {
                     {progressStats.modulesOk ? ' ✓' : ''}
                   </strong>
                 </div>
-                <div className="p-4 rounded-2xl border bg-[#0F1B17] border-emerald-500/40">
+                <div
+                  className={`p-4 rounded-2xl border ${
+                    progressStats.attendanceOk
+                      ? 'bg-[#0F1B17] border-emerald-500/40'
+                      : 'bg-[#13151E] border-white/10'
+                  }`}
+                >
                   <span className="text-xs text-white/60 block">2. Frequência Presencial</span>
-                  <strong className="text-base text-emerald-400 mt-1 block">
-                    {FREQUENCIA_PRESENCIAL_DEMO.percentualAtual}% (Mínimo 75%) ✓
+                  <strong
+                    className={`text-base mt-1 block ${
+                      progressStats.attendanceOk ? 'text-emerald-400' : 'text-white'
+                    }`}
+                  >
+                    {attendanceSummary.percentualAtual}% (Mínimo 75%)
+                    {progressStats.attendanceOk ? ' ✓' : ''}
                   </strong>
                 </div>
                 <div
