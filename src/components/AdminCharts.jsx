@@ -62,15 +62,16 @@ export function KpiSparklineChart({
 
   const activeBeam = isActive || hoveredIdx !== null;
 
-  // Usa os últimos 3 pontos principais (como as 3 colunas crescentes da referência!) com valores reais
+  // Usa os últimos 3 pontos principais; quando todos forem 0, mantém barras planas discretas sem crescimento artificial
   const points = data.slice(-3);
   const vals = points.map((p) => Number(p[dataKey] || 0));
   const minVal = Math.min(...vals);
   const maxVal = Math.max(...vals);
+  const hasValues = maxVal > 0;
   const span = Math.max(1, maxVal - minVal);
 
-  // Alturas escalonadas bonitas e proporcionais aos dados reais
   const barHeights = points.map((p, idx) => {
+    if (!hasValues) return 6;
     const norm = (Number(p[dataKey] || 0) - minVal) / span;
     const baseMin = [24, 34, 46][idx] ?? 26;
     const baseMax = [30, 44, 58][idx] ?? 54;
@@ -81,8 +82,9 @@ export function KpiSparklineChart({
   const barXs = [28, 53, 78];
   const baseY = 82;
 
-  // Traçado zigue-zague neon ascendente acima das barras com seta afiada no topo direito
-  const arrowPath = 'M 14 50 L 30 37 L 41 43 L 60 25 L 70 30 L 96 9';
+  const arrowPath = hasValues
+    ? 'M 14 50 L 30 37 L 41 43 L 60 25 L 70 30 L 96 9'
+    : 'M 14 70 L 96 70';
   const hoveredPoint = hoveredIdx !== null ? points[hoveredIdx] : null;
 
   return (
@@ -223,16 +225,18 @@ export function KpiSparklineChart({
           </>
         )}
 
-        {/* Ponta da Seta Neon Afiada (pulsa luz quando o raio chega no topo!) */}
-        <polygon
-          points="102,4 86,8 95,19"
-          fill={activeBeam ? '#FFFFFF' : theme.core}
-          stroke={theme.main}
-          strokeWidth="1.2"
-          strokeLinejoin="round"
-          className={activeBeam ? 'kpi-tip-spark' : ''}
-          filter={`url(#${activeBeam ? beamGlowId : glowId})`}
-        />
+        {/* Ponta da Seta Neon Afiada (só exibe subida quando há valores > 0) */}
+        {hasValues && (
+          <polygon
+            points="102,4 86,8 95,19"
+            fill={activeBeam ? '#FFFFFF' : theme.core}
+            stroke={theme.main}
+            strokeWidth="1.2"
+            strokeLinejoin="round"
+            className={activeBeam ? 'kpi-tip-spark' : ''}
+            filter={`url(#${activeBeam ? beamGlowId : glowId})`}
+          />
+        )}
       </svg>
     </div>
   );
@@ -326,7 +330,11 @@ export function RevenueProfitChart({ data = [] }) {
   const formatBRLFull = (val) =>
     Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 
-  // Calcula a linha de tendência suave ACIMA do topo das barras (igual à referência, sem cortar no meio!)
+  const hasFinancialActivity = data.some(
+    (row) => Number(row.faturamento || 0) > 0 || Number(row.despesas || 0) > 0 || Number(row.lucro || 0) > 0
+  );
+
+  // Calcula a linha de tendência suave apenas quando há valores financeiros reais
   const chartData = data.map((row) => {
     const activePeak =
       focusMetric === 'lucro'
@@ -336,7 +344,7 @@ export function RevenueProfitChart({ data = [] }) {
         : row.faturamento;
     return {
       ...row,
-      tendencia: Math.round(activePeak * 1.16 + 750),
+      tendencia: hasFinancialActivity && activePeak > 0 ? Math.round(activePeak * 1.16 + 750) : 0,
     };
   });
 
@@ -374,11 +382,18 @@ export function RevenueProfitChart({ data = [] }) {
           ))}
         </div>
         <span className="text-white/45 font-mono hidden sm:inline">
-          Tendência de crescimento ↑
+          {hasFinancialActivity ? 'Tendência de crescimento ↑' : 'Zerado • Aguardando lançamentos'}
         </span>
       </div>
 
       <div className="relative w-full h-64 sm:h-72 rounded-2xl overflow-hidden bg-[radial-gradient(ellipse_75%_65%_at_55%_40%,rgba(245,158,11,0.09)_0%,rgba(16,185,129,0.06)_40%,rgba(11,12,17,0.45)_75%,transparent_100%)]">
+        {!hasFinancialActivity && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-4">
+            <span className="px-3.5 py-1.5 rounded-full bg-[#090B10]/90 border border-white/10 text-[11px] font-mono text-white/60">
+              R$ 0,00 • Sem receitas ou despesas registradas
+            </span>
+          </div>
+        )}
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
             data={chartData}
@@ -483,7 +498,11 @@ export function RevenueProfitChart({ data = [] }) {
               tick={{ fill: '#8E93A4', fontSize: 11 }}
               axisLine={false}
               tickLine={false}
-              domain={[0, (max) => Math.ceil((max * 1.08) / 5000) * 5000]}
+              domain={[
+                0,
+                (max) =>
+                  hasFinancialActivity && max > 0 ? Math.ceil((max * 1.08) / 5000) * 5000 : 1000,
+              ]}
             />
             <Tooltip
               cursor={{ fill: 'rgba(255,255,255,0.04)', radius: 10 }}
@@ -559,19 +578,21 @@ export function RevenueProfitChart({ data = [] }) {
               />
             )}
 
-            {/* Curva luminosa limpa ACIMA das barras com seta neon (ZERO pontinhos!) */}
-            <Line
-              type="monotone"
-              dataKey="tendencia"
-              name="Tendência"
-              stroke="url(#trendArrowGrad)"
-              strokeWidth={2.6}
-              dot={false}
-              activeDot={false}
-              isAnimationActive={false}
-              markerEnd="url(#trendNeonArrowHead)"
-              style={{ filter: 'url(#trendArrowGlow)' }}
-            />
+            {/* Curva luminosa limpa ACIMA das barras com seta neon apenas quando há movimentação */}
+            {hasFinancialActivity && (
+              <Line
+                type="monotone"
+                dataKey="tendencia"
+                name="Tendência"
+                stroke="url(#trendArrowGrad)"
+                strokeWidth={2.6}
+                dot={false}
+                activeDot={false}
+                isAnimationActive={false}
+                markerEnd="url(#trendNeonArrowHead)"
+                style={{ filter: 'url(#trendArrowGlow)' }}
+              />
+            )}
           </ComposedChart>
         </ResponsiveContainer>
       </div>
@@ -892,18 +913,49 @@ export function InstallmentsDonutChart({ data = [] }) {
           {/* Sombra 3D suave no chão */}
           <ellipse cx={cx} cy={cy + 13} rx={rx + 14} ry={ry + 6} fill="url(#pie3dFloorShadow)" />
 
-          {/* CAMADA 1: Paredes cilíndricas frontais de todas as fatias (base sólida e contínua) */}
-          <g>{slices.map((s) => renderSliceFrontWalls(s, 0, baseHeight3D))}</g>
+          {activeItems.length === 0 ? (
+            <g>
+              <path
+                d={`M ${cx - rx} ${cy - baseHeight3D} A ${rx} ${ry} 0 1 0 ${cx + rx} ${cy - baseHeight3D} L ${cx + rx} ${cy} A ${rx} ${ry} 0 1 1 ${cx - rx} ${cy} Z`}
+                fill="#141824"
+              />
+              <ellipse
+                cx={cx}
+                cy={cy - baseHeight3D}
+                rx={rx}
+                ry={ry}
+                fill="#1B2030"
+                stroke="rgba(255,255,255,0.18)"
+                strokeWidth="1"
+              />
+              <text
+                x={cx}
+                y={cy - baseHeight3D + 6}
+                textAnchor="middle"
+                fill="rgba(255,255,255,0.65)"
+                fontWeight="800"
+                fontSize="16"
+                style={{ fontFamily: 'inherit' }}
+              >
+                0%
+              </text>
+            </g>
+          ) : (
+            <>
+              {/* CAMADA 1: Paredes cilíndricas frontais de todas as fatias (base sólida e contínua) */}
+              <g>{slices.map((s) => renderSliceFrontWalls(s, 0, baseHeight3D))}</g>
 
-          {/* CAMADA 2: Faces superiores conectadas perfeitamente no mesmo plano 3D */}
-          <g>
-            {slices.map((s) => (
-              <React.Fragment key={`top-${s.name}`}>
-                {renderSliceTopFace(s, 0, false)}
-                {s.name !== hoveredName && renderSliceLabel(s, 0)}
-              </React.Fragment>
-            ))}
-          </g>
+              {/* CAMADA 2: Faces superiores conectadas perfeitamente no mesmo plano 3D */}
+              <g>
+                {slices.map((s) => (
+                  <React.Fragment key={`top-${s.name}`}>
+                    {renderSliceTopFace(s, 0, false)}
+                    {s.name !== hoveredName && renderSliceLabel(s, 0)}
+                  </React.Fragment>
+                ))}
+              </g>
+            </>
+          )}
 
           {/* CAMADA 3: Fatia destacada no hover (eleva apenas a borda superior acima do plano base) */}
           {hoveredSlice && (() => {

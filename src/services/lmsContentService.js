@@ -50,6 +50,7 @@ const STORAGE_KEYS = {
   LIVE_PRESENCE: 'black_aph_live_presence_v1',
   ADMIN_PROFILE: 'black_aph_admin_profile_v1',
   LOCK_MIGRATION: 'black_aph_module_lock_migration_v2',
+  CLEAN_BASELINE: 'black_aph_clean_baseline_20261204_v1',
   LESSON_RATINGS: 'black_aph_lesson_ratings_v1',
   LESSON_COMMENTS: 'black_aph_lesson_comments_v1',
   CHAT_NOTIFICATIONS: 'black_aph_chat_notifications_v1',
@@ -90,6 +91,58 @@ export {
   flushPendingCloudPushes,
   seedAdminCloudDefaultsIfEmpty,
 };
+
+function ensureCleanBaselineReset() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (localStorage.getItem(STORAGE_KEYS.CLEAN_BASELINE)) return;
+    localStorage.setItem(STORAGE_KEYS.CLEAN_BASELINE, '1');
+
+    const exactKeysToClear = [
+      STORAGE_KEYS.SESSION,
+      STORAGE_KEYS.PROGRESS,
+      STORAGE_KEYS.NOTES,
+      STORAGE_KEYS.JUSTIFICATIONS,
+      STORAGE_KEYS.INSTALLMENTS,
+      STORAGE_KEYS.CERT_REQUESTS,
+      STORAGE_KEYS.STUDENTS_ADMIN,
+      STORAGE_KEYS.EXPENSES_ADMIN,
+      STORAGE_KEYS.ATTENDANCE_ADMIN,
+      'black_aph_confirmed_days_v1',
+      STORAGE_KEYS.ONLINE_ATTENDANCE,
+      STORAGE_KEYS.LIVE_PRESENCE,
+      STORAGE_KEYS.LESSON_RATINGS,
+      STORAGE_KEYS.LESSON_COMMENTS,
+      STORAGE_KEYS.CHAT_NOTIFICATIONS,
+      STORAGE_KEYS.STUDENT_PASSWORDS,
+    ];
+    exactKeysToClear.forEach((k) => localStorage.removeItem(k));
+
+    const prefixesToClear = [
+      `${STORAGE_KEYS.PROGRESS}_`,
+      `${STORAGE_KEYS.NOTES}_`,
+      `${STORAGE_KEYS.LESSON_RATINGS}_`,
+      `${STORAGE_KEYS.INSTALLMENTS}_`,
+      `${STORAGE_KEYS.READ_NOTICES}_`,
+      `${STORAGE_KEYS.READ_CHAT_NOTIFS}_`,
+      `${STORAGE_KEYS.AVATAR}_`,
+    ];
+    const allKeys = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k) allKeys.push(k);
+    }
+    allKeys.forEach((k) => {
+      if (prefixesToClear.some((p) => k.startsWith(p))) {
+        localStorage.removeItem(k);
+      }
+    });
+  } catch {
+    // ignora erro de storage
+  }
+}
+
+ensureCleanBaselineReset();
 
 function ensureModuleLockPolicyMigration() {
   try {
@@ -533,22 +586,7 @@ export function saveStudentInstallments(list, studentId = 'demo-student-001') {
    6. SOLICITAÇÕES DE LIBERAÇÃO DE CERTIFICADO (ALUNO SOLICITA → CLEVE AUTORIZA!)
    Impede emissão automática com nome errado ou pegadinha — passa pelo Cleve!
 ============================================================================ */
-const INITIAL_CERT_REQUESTS = [
-  {
-    id: 'cert-req-demo-01',
-    studentId: 'alu-102',
-    studentName: 'JULIANA ANDRADE PEREIRA',
-    studentCpf: '112.648.209-15',
-    turma: 'Turma 13/02/2027 • 200h',
-    modulosConcluidos: 11,
-    frequenciaPct: 92,
-    notaProvaPct: 95,
-    status: 'pending', // 'pending' | 'approved' | 'rejected'
-    requestedAt: '22/11/2026',
-    reviewedAt: '',
-    reviewerNote: '',
-  },
-];
+const INITIAL_CERT_REQUESTS = [];
 
 export function loadCertificateRequests() {
   const parsed = safeRead(STORAGE_KEYS.CERT_REQUESTS, null);
@@ -568,96 +606,11 @@ export function getStudentCertificateRequest(studentId) {
 /* ============================================================================
    7. ALUNOS, DESPESAS E CHAMADA DO ADMIN (100% FOCADO EM APH 200H)
 ============================================================================ */
-const INITIAL_ADMIN_STUDENTS = [
-  {
-    id: 'demo-student-001',
-    nome: 'VITOR MATOS',
-    cpf: '108.492.739-00',
-    email: 'vitor.matos@aluno.blackaph.com.br',
-    telefone: '(45) 99837-8795',
-    turma: 'Turma 13/02/2027 • Sábados',
-    parcelasPagas: 4,
-    parcelasTotal: 10,
-    frequenciaPct: 88,
-    progressoPct: 100,
-    statusFinanceiro: 'Em dia',
-    dataMatricula: '15/01/2027',
-  },
-  {
-    id: 'alu-102',
-    nome: 'JULIANA ANDRADE PEREIRA',
-    cpf: '112.648.209-15',
-    email: 'juliana.andrade@email.com',
-    telefone: '(45) 99912-4410',
-    turma: 'Turma 13/02/2027 • Sábados',
-    parcelasPagas: 5,
-    parcelasTotal: 10,
-    frequenciaPct: 92,
-    progressoPct: 100,
-    statusFinanceiro: 'Em dia',
-    dataMatricula: '18/01/2027',
-  },
-  {
-    id: 'alu-103',
-    nome: 'RAFAEL MARTINS SOUZA',
-    cpf: '084.312.959-40',
-    email: 'rafael.martins@email.com',
-    telefone: '(45) 99844-1120',
-    turma: 'Turma 13/02/2027 • Sábados',
-    parcelasPagas: 4,
-    parcelasTotal: 10,
-    frequenciaPct: 84,
-    progressoPct: 73,
-    statusFinanceiro: 'Em dia',
-    dataMatricula: '22/01/2027',
-  },
-  {
-    id: 'alu-104',
-    nome: 'CARLOS FERREIRA LIMA',
-    cpf: '059.841.339-82',
-    email: 'carlos.ferreira@email.com',
-    telefone: '(45) 99701-8834',
-    turma: 'Turma 13/02/2027 • Sábados',
-    parcelasPagas: 3,
-    parcelasTotal: 10,
-    frequenciaPct: 79,
-    progressoPct: 64,
-    statusFinanceiro: 'Pendente',
-    dataMatricula: '28/01/2027',
-  },
-  {
-    id: 'alu-105',
-    nome: 'AMANDA COSTA RIBEIRO',
-    cpf: '093.120.479-08',
-    email: 'amanda.costa@email.com',
-    telefone: '(45) 99935-6219',
-    turma: 'Turma 13/02/2027 • Sábados',
-    parcelasPagas: 5,
-    parcelasTotal: 10,
-    frequenciaPct: 95,
-    progressoPct: 82,
-    statusFinanceiro: 'Em dia',
-    dataMatricula: '02/02/2027',
-  },
-  {
-    id: 'alu-106',
-    nome: 'DIEGO SANTOS OLIVEIRA',
-    cpf: '077.450.119-63',
-    email: 'diego.santos@email.com',
-    telefone: '(45) 99819-3044',
-    turma: 'Turma 13/02/2027 • Sábados',
-    parcelasPagas: 4,
-    parcelasTotal: 10,
-    frequenciaPct: 81,
-    progressoPct: 55,
-    statusFinanceiro: 'Em dia',
-    dataMatricula: '05/02/2027',
-  },
-];
+const INITIAL_ADMIN_STUDENTS = [];
 
 export function loadAdminStudents() {
   const parsed = safeRead(STORAGE_KEYS.STUDENTS_ADMIN, null);
-  if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  if (Array.isArray(parsed)) return parsed;
   return INITIAL_ADMIN_STUDENTS;
 }
 
@@ -701,16 +654,11 @@ export function updateStudentProfileContact({
   return nextStudents;
 }
 
-const INITIAL_EXPENSES = [
-  { id: 'exp-1', descricao: 'Aluguel Sala / Estrutura Unicesumar', categoria: 'Estrutura', valor: 1850, data: '05/06/2027' },
-  { id: 'exp-2', descricao: 'Insumos de Prática (Gaze, Ataduras, Luvas, Torniquetes)', categoria: 'Materiais APH', valor: 1240, data: '08/06/2027' },
-  { id: 'exp-3', descricao: 'Ajuda de Custo Equipe de Instrutores', categoria: 'Equipe', valor: 2600, data: '12/06/2027' },
-  { id: 'exp-4', descricao: 'Impressão de Apostilas e Certificados Couchê', categoria: 'Gráfica', valor: 680, data: '15/06/2027' },
-];
+const INITIAL_EXPENSES = [];
 
 export function loadAdminExpenses() {
   const parsed = safeRead(STORAGE_KEYS.EXPENSES_ADMIN, null);
-  if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+  if (Array.isArray(parsed)) return parsed;
   return INITIAL_EXPENSES;
 }
 
@@ -718,34 +666,14 @@ export function saveAdminExpenses(list) {
   safeWrite(STORAGE_KEYS.EXPENSES_ADMIN, list);
 }
 
-const DEFAULT_ATTENDANCE_SEED = {
-  '2027-02-13': {
-    'demo-student-001': 'presente',
-    'alu-102': 'presente',
-    'alu-103': 'presente',
-    'alu-104': 'presente',
-    'alu-105': 'presente',
-    'alu-106': 'presente',
-  },
-  '2027-02-27': {
-    'demo-student-001': 'presente',
-    'alu-102': 'presente',
-    'alu-103': 'justificada',
-    'alu-104': 'falta',
-    'alu-105': 'presente',
-    'alu-106': 'presente',
-  },
-};
+const DEFAULT_ATTENDANCE_SEED = {};
 
-const DEFAULT_CONFIRMED_DAYS = {
-  '2027-02-13': { savedAt: '13/02/2027 às 17:15' },
-  '2027-02-27': { savedAt: '27/02/2027 às 17:10' },
-};
+const DEFAULT_CONFIRMED_DAYS = {};
 
 export function loadAttendanceMap() {
   const saved = safeRead(STORAGE_KEYS.ATTENDANCE_ADMIN, null);
   if (saved && typeof saved === 'object') {
-    return { ...DEFAULT_ATTENDANCE_SEED, ...saved };
+    return saved;
   }
   return DEFAULT_ATTENDANCE_SEED;
 }

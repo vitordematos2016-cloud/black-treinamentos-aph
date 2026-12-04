@@ -135,7 +135,16 @@ function matchAlunoIdFromEntry(entry = {}, knownStudents = []) {
    ESPELHAMENTO RELACIONAL (DADOS PROTEGIDOS POR RLS POR USUÁRIO)
 ============================================================================ */
 async function syncAlunosAdmin(studentsList = []) {
-  if (!supabase || !Array.isArray(studentsList) || studentsList.length === 0) return null;
+  if (!supabase || !Array.isArray(studentsList)) return null;
+  if (studentsList.length === 0) {
+    const { data: existingRows } = await supabase.from('alunos').select('id');
+    const allIds = Array.isArray(existingRows) ? existingRows.map((r) => r.id).filter(Boolean) : [];
+    if (allIds.length > 0) {
+      const { error } = await supabase.from('alunos').delete().in('id', allIds);
+      return error || null;
+    }
+    return null;
+  }
   const rows = studentsList.map((st) => ({
     id: st.id,
     nome: st.nome || 'ALUNO APH',

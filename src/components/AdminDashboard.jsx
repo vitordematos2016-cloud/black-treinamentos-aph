@@ -183,60 +183,18 @@ function CpfFeedbackHint({ feedback }) {
   return <span className="text-[10.5px] text-white/45 block mt-1">{feedback.message}</span>;
 }
 
-const SPARKLINE_MATRICULAS = [
-  { label: 'Nov', valor: 14 },
-  { label: 'Dez', valor: 19 },
-  { label: 'Jan', valor: 26 },
-  { label: 'Fev', valor: 34 },
-  { label: 'Mar', valor: 41 },
-  { label: 'Abr', valor: 48 },
-];
+const MONTH_LABELS_PT = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
 
-const SPARKLINE_ALUNOS = [
-  { label: 'Nov', valor: 28 },
-  { label: 'Dez', valor: 34 },
-  { label: 'Jan', valor: 40 },
-  { label: 'Fev', valor: 46 },
-  { label: 'Mar', valor: 51 },
-  { label: 'Abr', valor: 56 },
-];
-
-const SPARKLINE_FREQUENCIA = [
-  { label: 'Sáb 1', valor: 84 },
-  { label: 'Sáb 2', valor: 86 },
-  { label: 'Sáb 3', valor: 83 },
-  { label: 'Sáb 4', valor: 89 },
-  { label: 'Sáb 5', valor: 91 },
-  { label: 'Sáb 6', valor: 88 },
-];
-
-const SPARKLINE_CERTIFICADOS = [
-  { label: 'T1', valor: 18 },
-  { label: 'T2', valor: 24 },
-  { label: 'T3', valor: 29 },
-  { label: 'T4', valor: 36 },
-  { label: 'T5', valor: 42 },
-  { label: 'T6', valor: 49 },
-];
-
-const REVENUE_DATA_6M = [
-  { mes: 'Jan', faturamento: 9600, despesas: 4100, lucro: 5500 },
-  { mes: 'Fev', faturamento: 12400, despesas: 4900, lucro: 7500 },
-  { mes: 'Mar', faturamento: 13800, despesas: 5300, lucro: 8500 },
-  { mes: 'Abr', faturamento: 15200, despesas: 5800, lucro: 9400 },
-  { mes: 'Mai', faturamento: 16900, despesas: 6150, lucro: 10750 },
-  { mes: 'Jun', faturamento: 18400, despesas: 6370, lucro: 12030 },
-];
-
-const REVENUE_DATA_12M = [
-  { mes: 'Jul', faturamento: 6800, despesas: 3100, lucro: 3700 },
-  { mes: 'Ago', faturamento: 7400, despesas: 3400, lucro: 4000 },
-  { mes: 'Set', faturamento: 8100, despesas: 3600, lucro: 4500 },
-  { mes: 'Out', faturamento: 8900, despesas: 3900, lucro: 5000 },
-  { mes: 'Nov', faturamento: 9200, despesas: 4000, lucro: 5200 },
-  { mes: 'Dez', faturamento: 10100, despesas: 4300, lucro: 5800 },
-  ...REVENUE_DATA_6M,
-];
+function buildZeroedMonthSeries(monthsCount = 6) {
+  const now = new Date();
+  const currentMonthIdx = now.getMonth();
+  const list = [];
+  for (let i = monthsCount - 1; i >= 0; i -= 1) {
+    const idx = (currentMonthIdx - i + 12) % 12;
+    list.push({ mes: MONTH_LABELS_PT[idx], faturamento: 0, despesas: 0, lucro: 0 });
+  }
+  return list;
+}
 
 const getActiveWorkingSaturdayIso = () => {
   const now = new Date();
@@ -297,13 +255,14 @@ export default function AdminDashboard({ onNavigateProject }) {
   // Estados Sincronizados ao Vivo com o Portal do Aluno
   const [students, setStudents] = useState(() => loadAdminStudents());
   const [selectedFinanceStudentId, setSelectedFinanceStudentId] = useState(
-    () => loadStudentSession()?.id || 'demo-student-001'
+    () => loadAdminStudents()[0]?.id || ''
   );
   const [modules200h, setModules200h] = useState(() => loadCourseModules200h());
   const [justifications, setJustifications] = useState(() => loadAbsenceJustifications());
-  const [installments, setInstallments] = useState(() =>
-    loadStudentInstallments(loadStudentSession()?.id || 'demo-student-001')
-  );
+  const [installments, setInstallments] = useState(() => {
+    const firstId = loadAdminStudents()[0]?.id || '';
+    return firstId ? loadStudentInstallments(firstId) : [];
+  });
   const [announcements, setAnnouncements] = useState(() => loadAnnouncements());
   const [certRequests, setCertRequests] = useState(() => loadCertificateRequests());
   const [expenses, setExpenses] = useState(() => loadAdminExpenses());
@@ -394,8 +353,8 @@ export default function AdminDashboard({ onNavigateProject }) {
 
   // Emissor Oficial de Certificados + Conferência de Solicitações
   const [certEditor, setCertEditor] = useState({
-    studentName: 'VITOR MATOS',
-    studentCpf: '108.492.739-00',
+    studentName: '',
+    studentCpf: '',
     periodStart: '13/02/2027',
     periodEnd: '16/10/2027',
     issueDate: '18 de Outubro de 2027.',
@@ -431,21 +390,30 @@ export default function AdminDashboard({ onNavigateProject }) {
 
   // Recarrega parcelas ao trocar o aluno selecionado no Financeiro
   useEffect(() => {
-    setInstallments(loadStudentInstallments(selectedFinanceStudentId));
-  }, [selectedFinanceStudentId]);
+    const activeId = selectedFinanceStudentId || students[0]?.id || '';
+    if (activeId && activeId !== selectedFinanceStudentId) {
+      setSelectedFinanceStudentId(activeId);
+    }
+    setInstallments(activeId ? loadStudentInstallments(activeId) : []);
+  }, [selectedFinanceStudentId, students]);
 
   // Sincronização em tempo real quando o aluno envia justificativa ou solicita certificado no Portal
   useEffect(() => {
     const syncAll = () => {
+      const nextStudents = loadAdminStudents();
+      const activeId =
+        nextStudents.find((s) => s.id === selectedFinanceStudentId)?.id ||
+        nextStudents[0]?.id ||
+        '';
       setJustifications(loadAbsenceJustifications());
       setLessonComments(loadLessonComments());
       setChatNotifications(loadChatNotifications());
       setReadAdminChatIds(loadReadChatNotifIds('admin-cleve'));
       setCertRequests(loadCertificateRequests());
-      setInstallments(loadStudentInstallments(selectedFinanceStudentId));
+      setInstallments(activeId ? loadStudentInstallments(activeId) : []);
       setAnnouncements(loadAnnouncements());
       setModules200h(loadCourseModules200h());
-      setStudents(loadAdminStudents());
+      setStudents(nextStudents);
       setOnlineAttendanceMap(loadOnlineAttendanceMap());
     };
     window.addEventListener('focus', syncAll);
@@ -474,10 +442,15 @@ export default function AdminDashboard({ onNavigateProject }) {
       setChatNotifications(loadChatNotifications());
       setReadAdminChatIds(loadReadChatNotifIds('admin-cleve'));
       setCertRequests(loadCertificateRequests());
-      setInstallments(loadStudentInstallments(selectedFinanceStudentId));
+      const loadedStudents = loadAdminStudents();
+      const activeId =
+        loadedStudents.find((s) => s.id === selectedFinanceStudentId)?.id ||
+        loadedStudents[0]?.id ||
+        '';
+      setInstallments(activeId ? loadStudentInstallments(activeId) : []);
       setAnnouncements(loadAnnouncements());
       setModules200h(loadCourseModules200h());
-      setStudents(loadAdminStudents());
+      setStudents(loadedStudents);
       setOnlineAttendanceMap(loadOnlineAttendanceMap());
       await seedAdminCloudDefaultsIfEmpty({
         students: loadAdminStudents(),
@@ -570,16 +543,21 @@ export default function AdminDashboard({ onNavigateProject }) {
     [certRequests]
   );
   const approvedCertCount = useMemo(
-    () => certRequests.filter((r) => r.status === 'approved').length + 48,
+    () => certRequests.filter((r) => r.status === 'approved').length,
     [certRequests]
   );
   const pendingJustifications = useMemo(
     () => justifications.filter((j) => j.status === 'Em análise pela Secretaria'),
     [justifications]
   );
+  const allTurmaInstallments = useMemo(
+    () => students.flatMap((st) => loadStudentInstallments(st.id)),
+    [students, installments]
+  );
   const openInstallmentsCount = useMemo(
-    () => installments.filter((p) => p.status === 'aberta' || p.status === 'atrasada').length,
-    [installments]
+    () =>
+      allTurmaInstallments.filter((p) => p.status === 'aberta' || p.status === 'atrasada').length,
+    [allTurmaInstallments]
   );
 
   const avgFrequency = useMemo(() => {
@@ -592,13 +570,19 @@ export default function AdminDashboard({ onNavigateProject }) {
     [expenses]
   );
 
-  const monthlyRevenue = 18400;
+  const monthlyRevenue = useMemo(
+    () =>
+      allTurmaInstallments
+        .filter((p) => p.status === 'paga')
+        .reduce((acc, p) => acc + Number(p.valorCentavos || 20000) / 100, 0),
+    [allTurmaInstallments]
+  );
   const netProfit = Math.max(0, monthlyRevenue - totalExpenses);
   const profitMarginPct = monthlyRevenue > 0 ? ((netProfit / monthlyRevenue) * 100).toFixed(1) : '0.0';
 
-  // Sincroniza o mês atual (Jun) do gráfico com os valores reais de Despesas e Lucro do painel!
+  // Sincroniza o mês atual do gráfico com os valores 100% reais de Faturamento, Despesas e Lucro!
   const revenueChartData = useMemo(() => {
-    const base = chartRange === '6m' ? REVENUE_DATA_6M : REVENUE_DATA_12M;
+    const base = buildZeroedMonthSeries(chartRange === '6m' ? 6 : 12);
     return base.map((row, idx) =>
       idx === base.length - 1
         ? { ...row, faturamento: monthlyRevenue, despesas: totalExpenses, lucro: netProfit }
@@ -606,20 +590,21 @@ export default function AdminDashboard({ onNavigateProject }) {
     );
   }, [chartRange, monthlyRevenue, totalExpenses, netProfit]);
 
-  // Dados reais para o Gráfico Circular 3D (Situação das Parcelas 10x da Turma APH 200h)
+  // Dados 100% reais para o Gráfico Circular 3D (Situação das Parcelas 10x de toda a Turma APH 200h)
   const donutData = useMemo(() => {
-    const pagas = installments.filter((p) => p.status === 'paga').length;
-    const abertas = installments.filter((p) => p.status === 'aberta').length;
-    const atrasadas = installments.filter((p) => p.status === 'atrasada').length;
-    const futuras = installments.filter((p) => p.status === 'futura').length;
-    const total = Math.max(1, pagas + abertas + atrasadas + futuras);
+    const pagas = allTurmaInstallments.filter((p) => p.status === 'paga').length;
+    const abertas = allTurmaInstallments.filter((p) => p.status === 'aberta').length;
+    const atrasadas = allTurmaInstallments.filter((p) => p.status === 'atrasada').length;
+    const futuras = allTurmaInstallments.filter((p) => p.status === 'futura').length;
+    const total = pagas + abertas + atrasadas + futuras;
+    const calcPct = (val) => (total > 0 ? Math.round((val / total) * 100) : 0);
     return [
-      { name: 'Pagas', value: pagas, pct: Math.round((pagas / total) * 100), color: '#10B981' },
-      { name: 'Em Aberto', value: abertas, pct: Math.round((abertas / total) * 100), color: '#F59E0B' },
-      { name: 'Em Atraso', value: atrasadas, pct: Math.round((atrasadas / total) * 100), color: '#ED101C' },
-      { name: 'A Vencer', value: futuras, pct: Math.round((futuras / total) * 100), color: '#3B82F6' },
+      { name: 'Pagas', value: pagas, pct: calcPct(pagas), color: '#10B981' },
+      { name: 'Em Aberto', value: abertas, pct: calcPct(abertas), color: '#F59E0B' },
+      { name: 'Em Atraso', value: atrasadas, pct: calcPct(atrasadas), color: '#ED101C' },
+      { name: 'A Vencer', value: futuras, pct: calcPct(futuras), color: '#3B82F6' },
     ];
-  }, [installments]);
+  }, [allTurmaInstallments]);
 
   const formatBRL = (val) =>
     Number(val || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -1336,20 +1321,7 @@ export default function AdminDashboard({ onNavigateProject }) {
     saveConfirmedAttendanceDays(nextConfirmed);
 
     // Recalcula a % de frequência real de cada aluno considerando todos os sábados confirmados!
-    const confirmedIsoList = CLASS_SATURDAYS.map((s) => s.iso).filter((iso) => Boolean(nextConfirmed[iso]));
-    if (confirmedIsoList.length > 0) {
-      const updatedStudents = students.map((st) => {
-        let okCount = 0;
-        confirmedIsoList.forEach((iso) => {
-          const val = nextMap[iso]?.[st.id] || 'presente';
-          if (val === 'presente' || val === 'justificada') okCount += 1;
-        });
-        const pct = Math.round((okCount / confirmedIsoList.length) * 100);
-        return { ...st, frequenciaPct: pct };
-      });
-      setStudents(updatedStudents);
-      saveAdminStudents(updatedStudents);
-    }
+    syncStudentFrequencySnapshot(nextMap, nextConfirmed);
 
     setAttendanceDirty(false);
     const satInfo = CLASS_SATURDAYS.find((s) => s.iso === selectedSaturday);
@@ -1359,9 +1331,7 @@ export default function AdminDashboard({ onNavigateProject }) {
   };
 
   const selectedFinanceStudent =
-    students.find((s) => s.id === selectedFinanceStudentId) ||
-    students.find((s) => s.id === 'demo-student-001') ||
-    students[0] || { id: 'demo-student-001', nome: 'VITOR MATOS', cpf: '108.492.739-00' };
+    students.find((s) => s.id === selectedFinanceStudentId) || students[0] || null;
 
   const getPortalTargetStudent = () => selectedFinanceStudent;
 
@@ -1870,18 +1840,14 @@ export default function AdminDashboard({ onNavigateProject }) {
   };
 
   const handleRemoveStudent = (studentId) => {
-    if (students.length <= 1) {
-      showToast('Mantenha pelo menos 1 aluno cadastrado na turma.', 'info');
-      setConfirmRemoveStudentId(null);
-      setDeleteTargetStudent(null);
-      return;
-    }
     const target = students.find((s) => s.id === studentId);
     const next = students.filter((s) => s.id !== studentId);
     setStudents(next);
     saveAdminStudents(next);
-    if (selectedFinanceStudentId === studentId && next[0]) {
-      setSelectedFinanceStudentId(next[0].id);
+    if (selectedFinanceStudentId === studentId) {
+      const fallbackId = next[0]?.id || '';
+      setSelectedFinanceStudentId(fallbackId);
+      setInstallments(fallbackId ? loadStudentInstallments(fallbackId) : []);
     }
     setConfirmRemoveStudentId(null);
     setDeleteTargetStudent(null);
@@ -1913,19 +1879,35 @@ export default function AdminDashboard({ onNavigateProject }) {
   }, [expenses]);
 
   const dynamicSparkMatriculas = useMemo(
-    () => [...SPARKLINE_MATRICULAS.slice(0, -1), { label: 'Atual', valor: students.length + 42 }],
+    () => [
+      { label: 'Início', valor: 0 },
+      { label: 'Turma', valor: students.length },
+      { label: 'Atual', valor: students.length },
+    ],
     [students.length]
   );
   const dynamicSparkAlunos = useMemo(
-    () => [...SPARKLINE_ALUNOS.slice(0, -1), { label: 'Atual', valor: students.length + 50 }],
+    () => [
+      { label: 'Início', valor: 0 },
+      { label: 'Turma', valor: students.length },
+      { label: 'Atual', valor: students.length },
+    ],
     [students.length]
   );
   const dynamicSparkFreq = useMemo(
-    () => [...SPARKLINE_FREQUENCIA.slice(0, -1), { label: 'Atual', valor: avgFrequency }],
+    () => [
+      { label: 'Início', valor: 0 },
+      { label: 'Média', valor: avgFrequency },
+      { label: 'Atual', valor: avgFrequency },
+    ],
     [avgFrequency]
   );
   const dynamicSparkCerts = useMemo(
-    () => [...SPARKLINE_CERTIFICADOS.slice(0, -1), { label: 'Atual', valor: approvedCertCount }],
+    () => [
+      { label: 'Início', valor: 0 },
+      { label: 'Emitidos', valor: approvedCertCount },
+      { label: 'Atual', valor: approvedCertCount },
+    ],
     [approvedCertCount]
   );
 
@@ -2276,10 +2258,15 @@ export default function AdminDashboard({ onNavigateProject }) {
                   setChatNotifications(loadChatNotifications());
                   setReadAdminChatIds(loadReadChatNotifIds('admin-cleve'));
                   setCertRequests(loadCertificateRequests());
-                  setInstallments(loadStudentInstallments(selectedFinanceStudentId));
+                  const syncedStudents = loadAdminStudents();
+                  const activeId =
+                    syncedStudents.find((s) => s.id === selectedFinanceStudentId)?.id ||
+                    syncedStudents[0]?.id ||
+                    '';
+                  setInstallments(activeId ? loadStudentInstallments(activeId) : []);
                   setAnnouncements(loadAnnouncements());
                   setModules200h(loadCourseModules200h());
-                  setStudents(loadAdminStudents());
+                  setStudents(syncedStudents);
                   setOnlineAttendanceMap(loadOnlineAttendanceMap());
                   setSyncingCloud(false);
                   const st = getCloudSyncStatus();
@@ -2391,10 +2378,12 @@ export default function AdminDashboard({ onNavigateProject }) {
                       Matrículas (APH 200h)
                     </span>
                     <strong className="font-display font-extrabold text-2xl sm:text-3xl text-white mt-1 block tabular-nums">
-                      {students.length + 42}
+                      {students.length}
                     </strong>
                     <span className="text-[10.5px] sm:text-xs font-bold text-emerald-400 mt-1 block truncate">
-                      ▲ +18% este mês
+                      {students.length === 0
+                        ? 'Zerado • Aguardando matrículas'
+                        : `${students.length} matrícula(s) ativa(s)`}
                     </span>
                   </div>
                   <div className="hidden sm:block shrink-0">
@@ -2423,7 +2412,7 @@ export default function AdminDashboard({ onNavigateProject }) {
                       Alunos Ativos
                     </span>
                     <strong className="font-display font-extrabold text-2xl sm:text-3xl text-white mt-1 block tabular-nums">
-                      {students.length + 50}
+                      {students.length}
                     </strong>
                     <span className="text-[10.5px] sm:text-xs font-bold text-sky-300 mt-1 block truncate">
                       Turma 13/02/2027
@@ -2582,7 +2571,7 @@ export default function AdminDashboard({ onNavigateProject }) {
 
                   <InstallmentsDonutChart
                     data={donutData}
-                    centerValue={`${installments.length}x`}
+                    centerValue={`${allTurmaInstallments.length > 0 ? '10x' : '0x'}`}
                     centerLabel="Parcelas"
                   />
 
@@ -6120,6 +6109,28 @@ export default function AdminDashboard({ onNavigateProject }) {
                   </div>
 
                     {/* Seletor de Aluno no Financeiro + Lista das 10 Parcelas */}
+                    {!selectedFinanceStudent ? (
+                      <div className="admin-glass-card rounded-3xl p-8 text-center space-y-3">
+                        <CreditCard className="w-10 h-10 text-white/30 mx-auto" />
+                        <strong className="text-base text-white block">
+                          Nenhum aluno matriculado ainda
+                        </strong>
+                        <p className="text-xs text-white/55 max-w-md mx-auto">
+                          Assim que você matricular o primeiro aluno na aba &ldquo;Alunos e Matrículas&rdquo;, as 10 parcelas de R$ 200,00 aparecerão aqui zeradas para gestão.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('alunos');
+                            setShowNewStudentForm(true);
+                          }}
+                          className="px-4 py-2.5 rounded-xl bg-[#ED101C] hover:bg-[#C80B15] text-xs font-extrabold text-white inline-flex items-center gap-1.5"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>Matricular Novo Aluno</span>
+                        </button>
+                      </div>
+                    ) : (
                     <div className="admin-glass-card rounded-3xl p-3.5 sm:p-6 space-y-4 sm:space-y-5">
                     <div className="p-4 rounded-2xl bg-[#0D0F16] border border-[#ED101C]/35 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                       <div className="flex items-center gap-3.5 min-w-0">
@@ -6412,6 +6423,7 @@ export default function AdminDashboard({ onNavigateProject }) {
                       })}
                     </div>
                   </div>
+                    )}
                 </div>
               ) : financeSubTab === 'despesas' ? (
                 <div className="admin-glass-card rounded-3xl p-5 sm:p-6 space-y-6">
@@ -8358,7 +8370,7 @@ export default function AdminDashboard({ onNavigateProject }) {
       )}
 
       {/* MODAL DE REGISTRO / EDIÇÃO DE PAGAMENTO (PIX, CARTÃO, DINHEIRO, DATA E HORÁRIO) */}
-      {paymentModalState && (
+      {paymentModalState && selectedFinanceStudent && (
         <div
           className="fixed inset-0 z-[96] bg-black/85 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
           role="dialog"
@@ -8548,8 +8560,8 @@ export default function AdminDashboard({ onNavigateProject }) {
       {/* MODAL DE COMPROVANTE OFICIAL DE PAGAMENTO (CARD BLACK TREINAMENTOS) */}
       <PaymentReceiptModal
         parcela={receiptModalParcela}
-        studentName={selectedFinanceStudent.nome}
-        studentCpf={selectedFinanceStudent.cpf}
+        studentName={selectedFinanceStudent?.nome || ''}
+        studentCpf={selectedFinanceStudent?.cpf || ''}
         onClose={() => setReceiptModalParcela(null)}
       />
 
