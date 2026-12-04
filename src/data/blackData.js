@@ -236,7 +236,7 @@ export const AREAS_ATUACAO_BLACK = [
   { id: 'gerenciamento-crise', nome: 'Gerenciamento de Crise', status: 'Abordagem Técnica' },
 ];
 
-// SEÇÃO 05 — EQUIPE DE 5 INSTRUTORES REAIS
+// SEÇÃO 05 — EQUIPE DE 4 INSTRUTORES REAIS
 export const EQUIPE_INSTRUTORES = [
   {
     id: 'cleverson-black',
@@ -315,46 +315,6 @@ export const EQUIPE_INSTRUTORES = [
       'Urgência e Emergência',
       'Formação e Capacitação de Socorristas',
       'Primeiros Socorros',
-    ],
-  },
-  {
-    id: 'erika-raquel',
-    nome: 'Érica Raquel de Oliveira',
-    cargo: 'Instrutora de APH • Socorrista e Resgatista',
-    papelCurto: 'Instrutora de APH • Resgate Rodoviário & BLS',
-    destaqueLider: false,
-    fotoPortrait: '/assets/instrutor-erika-portrait.jpg',
-    fotoFull: '/assets/instrutor-erika-full.jpg',
-    fichaOriginal: '/assets/instrutor-erika-card-original.jpeg',
-    resumo:
-      'Socorrista e resgatista, cursando Enfermagem, com experiência indicada em resgate na EPR Iguaçu (a partir de 2025) e sólida carga horária em APH, BLS, brigada de incêndio e resgate veicular.',
-    frase:
-      'Experiência prática em rodovias, controle de hemorragias e atendimento pré-hospitalar sob pressão.',
-    formacao: [
-      'Cursando Graduação em Enfermagem',
-      'Formação Técnica como Socorrista e Resgatista',
-    ],
-    experiencia: [
-      'Resgate Rodoviário — EPR Iguaçu (2025 – atual, conforme material)',
-      'Atuação em Atendimento Pré-Hospitalar e Resgate',
-    ],
-    cursosEspecializacoes: [
-      'Resgatista e Socorrista – 320h',
-      'Atualização em Atendimento Pré-Hospitalar – 240h',
-      'Atualização em APH Socorrista – 60h',
-      'Noção Básica em Urgência e Emergência – 30h',
-      'Suporte Básico de Vida (BLS) – 30h',
-      'Atenção à Pessoa com Traumatismo Cranioencefálico (TCE) – 30h',
-      'Brigada de Incêndio – 20h',
-      'Gerenciamento de Crise – 10h | Controle de Hemorragia APH – 10h',
-      'Resgate Veicular – 4h',
-    ],
-    areasAtuacao: [
-      'Atendimento Pré-Hospitalar (APH)',
-      'Resgate Veicular',
-      'Primeiros Socorros',
-      'Atendimento a Múltiplas Vítimas',
-      'Formação e Capacitação de Socorristas',
     ],
   },
   {
@@ -450,7 +410,7 @@ export const COMO_FUNCIONA_PASSOS = [
     passo: '02',
     titulo: 'Aulas Teóricas e Práticas',
     descricao:
-      'Participe das aulas teóricas, estudo de casos e simulações realísticas supervisionadas pelos 5 instrutores da BLACK Treinamentos.',
+      'Participe das aulas teóricas, estudo de casos e simulações realísticas supervisionadas pelos 4 instrutores da BLACK Treinamentos.',
     icone: 'BookOpen',
   },
   {
@@ -492,7 +452,7 @@ export const FAQ_OFICIAL = [
     numero: '05',
     pergunta: 'Existem atividades práticas e avaliação final?',
     resposta:
-      'Sim. A metodologia inclui simulações realísticas supervisionadas pelos 5 instrutores, estudos de caso e avaliação teórica e prática.',
+      'Sim. A metodologia inclui simulações realísticas supervisionadas pelos 4 instrutores, estudos de caso e avaliação teórica e prática.',
   },
   {
     numero: '06',

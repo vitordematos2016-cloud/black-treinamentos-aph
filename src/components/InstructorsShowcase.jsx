@@ -34,15 +34,6 @@ const INSTRUCTOR_CARDS = [
     cardVerso: '/assets/card-iverson-verso.png?v=2',
   },
   {
-    id: 'erika-raquel',
-    nome: 'Érica Raquel de Oliveira',
-    cargo: 'Instrutora de APH • Socorrista e Resgatista',
-    especialidade: 'Resgate Rodoviário • BLS • Brigada • Enfermagem',
-    destaqueLider: false,
-    cardFrente: '/assets/card-erika-frente.png',
-    cardVerso: '/assets/card-erika-verso.png',
-  },
-  {
     id: 'wagner-brita',
     nome: 'Wagner Ricardo dos Santos “Brita”',
     cargo: 'Instrutor de APH',
@@ -80,7 +71,7 @@ export default function InstructorsShowcase() {
     dismissOverlayHistory('inspect-card');
   };
 
-  // Entrada escalonada suave dos 5 crachás ao abrir o módulo de instrutores
+  // Entrada escalonada suave dos 4 crachás ao abrir o módulo de instrutores
   useEffect(() => {
     if (!showInstructors || !sectionRef.current) return;
     const ctx = gsap.context(() => {
@@ -281,7 +272,7 @@ export default function InstructorsShowcase() {
           </h2>
 
           <p className="mt-3 text-[#B8B8B8] text-sm sm:text-base leading-relaxed">
-            Treinamento conduzido por <strong className="text-white">5 especialistas</strong> com vivência real em
+            Treinamento conduzido por <strong className="text-white">4 especialistas</strong> com vivência real em
             resgate, SAMU e combate a incêndio.
           </p>
 
@@ -313,7 +304,7 @@ export default function InstructorsShowcase() {
         </div>
 
         {/* ===================================================================
-            ÁREA EXPANDIDA: INSTRUÇÃO CLARA + GRADE 3D FLIP CARDS DOS 5 INSTRUTORES
+            ÁREA EXPANDIDA: INSTRUÇÃO CLARA + GRADE 3D FLIP CARDS DOS 4 INSTRUTORES
         =================================================================== */}
         {showInstructors && (
           <div className="mt-8 sm:mt-10">
@@ -500,7 +491,7 @@ export default function InstructorsShowcase() {
 
           <a
             href={getWhatsAppUrl(
-              'Olá! Vi os cartões e qualificações da equipe de 5 instrutores da BLACK Treinamentos e quero saber mais sobre as inscrições!'
+              'Olá! Vi os cartões e qualificações da equipe de 4 instrutores da BLACK Treinamentos e quero saber mais sobre as inscrições!'
             )}
             target="_blank"
             rel="noopener noreferrer"

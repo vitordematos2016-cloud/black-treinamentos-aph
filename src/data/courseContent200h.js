@@ -27,7 +27,7 @@ export const CURSO_OFICIAL_200H = {
   frequenciaMinimaPct: 75,
   notaMinimaAprovacaoPct: 70,
   thumb: '/assets/curso-aph-rcp.jpg',
-  instrutorPrincipal: 'Cleverson da Cruz & Equipe de 5 Instrutores',
+  instrutorPrincipal: 'Cleverson da Cruz & Equipe de 4 Instrutores',
 };
 
 /**
@@ -525,7 +525,7 @@ export const MODULOS_200H_ESTRUTURADOS = [
     cargaHoraria: '5h',
     cargaHorariaHoras: 5,
     resumo:
-      'Cenários simulados integrados com múltiplas vítimas, trabalho sob pressão, liderança de cena e avaliação prática final supervisionada pelos 5 instrutores.',
+      'Cenários simulados integrados com múltiplas vítimas, trabalho sob pressão, liderança de cena e avaliação prática final supervisionada pelos 4 instrutores.',
     aulas: [
       {
         id: 'm11-a01',
