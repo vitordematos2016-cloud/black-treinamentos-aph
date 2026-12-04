@@ -433,6 +433,17 @@ async function syncLivePresenceRelational(map = {}, profile) {
 /* ============================================================================
    PUSH DE CHAVES (COM VERIFICAÇÃO DE ERROS + FLUSH IMEDIATO PARA DADOS CRÍTICOS)
 ============================================================================ */
+function sanitizeCloudSyncError(raw = '') {
+  const msg = String(raw || '').toLowerCase();
+  if (msg.includes('network') || msg.includes('fetch') || msg.includes('failed to fetch')) {
+    return 'Falha de conexão com a nuvem. Tentando sincronizar novamente em breve.';
+  }
+  if (msg.includes('jwt') || msg.includes('expired') || msg.includes('permission') || msg.includes('row-level security')) {
+    return 'Sessão expirada ou sem permissão para sincronizar. Faça login novamente.';
+  }
+  return 'Não foi possível concluir a sincronização com o servidor.';
+}
+
 async function executePush(key, value) {
   if (!isSupabaseReady() || !supabase || key === 'black_aph_student_passwords_v1') return;
 
@@ -482,7 +493,7 @@ async function executePush(key, value) {
     if (relError?.message) errors.push(relError.message);
 
     if (errors.length > 0) {
-      setCloudStatus({ state: 'error', lastError: errors.join(' | ') });
+      setCloudStatus({ state: 'error', lastError: sanitizeCloudSyncError(errors[0]) });
     } else {
       setCloudStatus({
         state: 'ok',
@@ -493,10 +504,10 @@ async function executePush(key, value) {
         }),
       });
     }
-  } catch (err) {
+  } catch {
     setCloudStatus({
       state: 'error',
-      lastError: err?.message || 'Erro de rede ao sincronizar com Supabase.',
+      lastError: 'Erro de rede ao sincronizar com o servidor.',
     });
   }
 }
@@ -818,15 +829,15 @@ export function startSupabaseCloudSync() {
       const { data, error } = await supabase.from(SYNC_KV_TABLE).select('key, payload');
       if (!active) return false;
       if (error) {
-        pullErrorMsg = error.message;
+        pullErrorMsg = sanitizeCloudSyncError(error.message);
       } else if (Array.isArray(data)) {
         data.forEach((row) => {
           if (!row?.key || row.key === 'black_aph_student_passwords_v1') return;
           if (writeLocalQuietly(row.key, row.payload)) changed = true;
         });
       }
-    } catch (err) {
-      pullErrorMsg = err?.message || 'Erro ao buscar dados no Supabase.';
+    } catch {
+      pullErrorMsg = 'Erro ao buscar dados no servidor.';
     }
 
     const relChanged = await hydrateFromRelationalTables(profile);

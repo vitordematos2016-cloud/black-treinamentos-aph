@@ -99,8 +99,6 @@ import {
   pushChatNotification,
   loadReadChatNotifIds,
   saveReadChatNotifIds,
-  saveCustomStudentPassword,
-  validateStrongPassword,
   formatCpfInput,
   validateCpf,
   isValidCpf,
@@ -132,10 +130,18 @@ import {
   refreshAuthProfile,
   signOutSupabase,
   subscribeSupabaseAuthChanges,
+  requestSupabasePasswordReset,
   listAdminEmailsRemote,
   addAdminEmailRemote,
   removeAdminEmailRemote,
 } from '../services/supabaseAuthService';
+import { isProductionConfigMissing } from '../services/supabaseClient';
+
+function sanitizeCsvCell(value = '') {
+  const str = String(value ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
 
 const CPF_INPUT_BORDER_CLASSES = {
   empty: 'border-white/15 focus:border-[#ED101C]',
@@ -227,9 +233,10 @@ const CONFETTI_PARTICLES = [
 ];
 
 export default function AdminDashboard({ onNavigateProject }) {
-  // Autenticação Supabase Auth do Diretor / Professor (RLS estrito por perfil)
+  // Autenticação Supabase Auth do Diretor / Professor (RLS estrito por perfil, fail-closed em produção)
   const supabaseAuthEnabled = isSupabaseConfigured();
-  const [adminAuthReady, setAdminAuthReady] = useState(!supabaseAuthEnabled);
+  const prodConfigMissing = isProductionConfigMissing();
+  const [adminAuthReady, setAdminAuthReady] = useState(!supabaseAuthEnabled && !prodConfigMissing);
   const [adminAuthProfile, setAdminAuthProfile] = useState(null);
   const [adminEmailsList, setAdminEmailsList] = useState([]);
   const [newAdminEmail, setNewAdminEmail] = useState('');
@@ -284,7 +291,7 @@ export default function AdminDashboard({ onNavigateProject }) {
   const [editingStudent, setEditingStudent] = useState(null);
   const [dossierStudent, setDossierStudent] = useState(null);
   const [dossierTab, setDossierTab] = useState('geral'); // 'geral' | 'seguranca'
-  const [dossierPwdDraft, setDossierPwdDraft] = useState('');
+  const [resettingStudentPwd, setResettingStudentPwd] = useState(false);
   const [confirmRemoveStudentId, setConfirmRemoveStudentId] = useState(null);
   const [deleteTargetStudent, setDeleteTargetStudent] = useState(null);
 
@@ -1221,7 +1228,7 @@ export default function AdminDashboard({ onNavigateProject }) {
       return [st.nome, st.cpf, ...marks, p, j, f, `${pct}%`];
     });
     const csv = [headers, ...rows]
-      .map((line) => line.map((cell) => `"${String(cell || '').replace(/"/g, '""')}"`).join(';'))
+      .map((line) => line.map((cell) => sanitizeCsvCell(cell)).join(';'))
       .join('\n');
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -1825,7 +1832,7 @@ export default function AdminDashboard({ onNavigateProject }) {
     const csvContent =
       '\uFEFF' +
       [header, ...rows]
-        .map((cols) => cols.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(';'))
+        .map((cols) => cols.map((c) => sanitizeCsvCell(c)).join(';'))
         .join('\r\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -1991,6 +1998,27 @@ export default function AdminDashboard({ onNavigateProject }) {
   ];
 
   const totalPendingAlerts = pendingCertRequests.length + pendingJustifications.length;
+
+  if (prodConfigMissing) {
+    return (
+      <div className="min-h-screen bg-[#050505] text-white flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl bg-[#0D0F16] border border-[#ED101C]/60 p-7 text-center space-y-4">
+          <ShieldCheck className="w-10 h-10 text-[#ED101C] mx-auto" />
+          <h1 className="font-display font-extrabold text-xl">Configuração de Segurança Pendente</h1>
+          <p className="text-xs text-white/70 leading-relaxed">
+            O Painel Administrativo permanece bloqueado porque as variáveis obrigatórias do Supabase não foram injetadas neste build de produção.
+          </p>
+          <button
+            type="button"
+            onClick={() => onNavigateProject?.('landing')}
+            className="px-5 py-2.5 rounded-xl bg-[#ED101C] text-xs font-bold text-white"
+          >
+            Voltar ao Site Principal
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (supabaseAuthEnabled && !adminAuthReady) {
     return (
@@ -3182,7 +3210,6 @@ export default function AdminDashboard({ onNavigateProject }) {
                       const openDossier = () => {
                         setDossierStudent(s);
                         setDossierTab('geral');
-                        setDossierPwdDraft('');
                         setConfirmRemoveStudentId(null);
                       };
                       const openFinance = () => {
@@ -7865,7 +7892,6 @@ export default function AdminDashboard({ onNavigateProject }) {
           .join('')
           .toUpperCase();
         const isApto = (currentDossier.progressoPct || 0) >= 100 && (currentDossier.frequenciaPct || 0) >= 75;
-        const pwdStatus = validateStrongPassword(dossierPwdDraft);
         const dossierPresence = getPresenceStatusInfo(currentDossier.id, livePresenceMap, presenceClock);
 
         return (
@@ -8120,51 +8146,45 @@ export default function AdminDashboard({ onNavigateProject }) {
                   </>
                 ) : (
                   <>
-                    {/* Aba 2: Redefinir Senha de Acesso pelo Admin */}
+                    {/* Aba 2: Redefinição Oficial de Senha via Supabase Auth (sem senha em texto plano) */}
                     <div className="p-4 rounded-2xl bg-[#090B10] border border-white/10 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-bold text-white inline-flex items-center gap-1.5">
                           <KeyRound className="w-3.5 h-3.5 text-[#FF5A65]" />
-                          <span>Redefinir Senha de Acesso</span>
+                          <span>Redefinir Senha de Acesso (E-mail Oficial)</span>
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const cpfDigits =
-                              String(currentDossier.cpf || '').replace(/\D/g, '').slice(-4) || '2027';
-                            setDossierPwdDraft(`Black@${cpfDigits}`);
-                          }}
-                          className="text-[11px] font-bold text-[#FF6B74] hover:text-white underline"
-                        >
-                          Gerar senha forte
-                        </button>
                       </div>
-                      <p className="text-[11px] text-white/50">
-                        Mínimo de 6 dígitos, 1 letra maiúscula e 1 caractere especial.
+                      <p className="text-[11px] text-white/60 leading-relaxed">
+                        Por segurança (Supabase Auth), as senhas dos alunos são criptografadas e não ficam salvas localmente. Envie o link oficial de redefinição para{' '}
+                        <strong className="text-white">{currentDossier.email || 'o e-mail do aluno'}</strong>.
                       </p>
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        <input
-                          type="text"
-                          value={dossierPwdDraft}
-                          onChange={(e) => setDossierPwdDraft(e.target.value)}
-                          placeholder="Ex: Black@3900"
-                          className="flex-1 bg-[#141722] border border-white/15 focus:border-[#ED101C] rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white font-mono focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          disabled={!pwdStatus.valid}
-                          onClick={() => {
-                            saveCustomStudentPassword(currentDossier.id, dossierPwdDraft);
-                            showToast(
-                              `Nova senha definida para ${currentDossier.nome}: ${dossierPwdDraft.trim()} ✓`
-                            );
-                            setDossierPwdDraft('');
-                          }}
-                          className="px-4 py-2 rounded-xl bg-[#ED101C] hover:bg-[#C80B15] disabled:opacity-40 text-white text-xs font-bold shrink-0 transition-all"
-                        >
-                          Aplicar Senha
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        disabled={resettingStudentPwd || !currentDossier.email}
+                        onClick={async () => {
+                          if (!supabaseAuthEnabled) {
+                            showToast('Conecte o Supabase Auth para enviar links de redefinição.', 'info');
+                            return;
+                          }
+                          setResettingStudentPwd(true);
+                          const res = await requestSupabasePasswordReset({
+                            email: currentDossier.email,
+                            view: 'aluno',
+                          });
+                          setResettingStudentPwd(false);
+                          if (!res.ok) {
+                            showToast(res.error || 'Não foi possível enviar o link de redefinição.', 'info');
+                            return;
+                          }
+                          showToast(`Link oficial de redefinição enviado para ${res.email} ✓`);
+                        }}
+                        className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-[#ED101C] hover:bg-[#C80B15] disabled:opacity-40 text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-all"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>
+                          {resettingStudentPwd ? 'Enviando link seguro...' : 'Enviar Link de Redefinição por E-mail'}
+                        </span>
+                      </button>
                     </div>
 
                     {/* Zona de Exclusão Segura da Matrícula */}

@@ -230,7 +230,89 @@ $$;
 revoke all on function public.sync_my_profile() from public;
 grant execute on function public.sync_my_profile() to authenticated;
 
--- RPC segura para permitir login/primeiro acesso de aluno por CPF ou E-mail sem expor lista de alunos
+-- 3B. VALIDAÇÃO SERVER-SIDE (CPF MÓDULO 11, E-MAIL, KV SIZE) & RATE LIMIT DE CONSULTA
+create or replace function public.is_valid_cpf(p_cpf text)
+returns boolean
+language plpgsql
+immutable
+as $$
+declare
+  v_digits text := regexp_replace(coalesce(p_cpf, ''), '\D', '', 'g');
+  v_sum integer;
+  v_rem integer;
+  v_d1 integer;
+  v_d2 integer;
+  i integer;
+begin
+  if length(v_digits) <> 11 then
+    return false;
+  end if;
+  if v_digits ~ '^(\d)\1{10}$' then
+    return false;
+  end if;
+
+  v_sum := 0;
+  for i in 1..9 loop
+    v_sum := v_sum + substr(v_digits, i, 1)::integer * (11 - i);
+  end loop;
+  v_rem := (v_sum * 10) % 11;
+  v_d1 := case when v_rem = 10 then 0 else v_rem end;
+  if v_d1 <> substr(v_digits, 10, 1)::integer then
+    return false;
+  end if;
+
+  v_sum := 0;
+  for i in 1..10 loop
+    v_sum := v_sum + substr(v_digits, i, 1)::integer * (12 - i);
+  end loop;
+  v_rem := (v_sum * 10) % 11;
+  v_d2 := case when v_rem = 10 then 0 else v_rem end;
+  return v_d2 = substr(v_digits, 11, 1)::integer;
+end;
+$$;
+
+create or replace function public.validate_aluno_row()
+returns trigger
+language plpgsql
+as $$
+begin
+  if not public.is_valid_cpf(new.cpf) then
+    raise exception 'CPF inválido para cadastro de aluno.' using errcode = '22023';
+  end if;
+  if position('@' in trim(coalesce(new.email, ''))) <= 1 then
+    raise exception 'E-mail inválido para cadastro de aluno.' using errcode = '22023';
+  end if;
+  new.email := lower(trim(new.email));
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_validate_aluno_row on public.alunos;
+create trigger trg_validate_aluno_row
+  before insert or update on public.alunos
+  for each row execute function public.validate_aluno_row();
+
+do $$
+begin
+  alter table public.black_sync_kv
+    drop constraint if exists kv_payload_max_size,
+    add constraint kv_payload_max_size check (octet_length(payload::text) <= 524288);
+  alter table public.black_sync_kv
+    drop constraint if exists kv_key_valid,
+    add constraint kv_key_valid check (length(trim(key)) between 3 and 160);
+exception
+  when others then null;
+end $$;
+
+create table if not exists public.auth_lookup_rate_limit (
+  client_key text primary key,
+  attempts integer not null default 1,
+  window_start timestamptz not null default now()
+);
+revoke all on table public.auth_lookup_rate_limit from public, anon, authenticated;
+alter table public.auth_lookup_rate_limit enable row level security;
+
+-- RPC segura para permitir login/primeiro acesso de aluno por CPF ou E-mail sem expor lista/nomes
 create or replace function public.check_student_enrollment(p_identifier text)
 returns jsonb
 language plpgsql
@@ -240,20 +322,47 @@ as $$
 declare
   v_clean text := trim(coalesce(p_identifier, ''));
   v_digits text := regexp_replace(v_clean, '\D', '', 'g');
+  v_headers jsonb := coalesce(nullif(current_setting('request.headers', true), '')::jsonb, '{}'::jsonb);
+  v_ip text := coalesce(
+    nullif(split_part(coalesce(v_headers->>'cf-connecting-ip', v_headers->>'x-forwarded-for', ''), ',', 1), ''),
+    'global'
+  );
+  v_rate record;
   v_aluno record;
+  v_masked text;
 begin
+  -- Rate limiting anti-enumeração (máximo 10 consultas por 60s por IP)
+  select attempts, window_start into v_rate
+  from public.auth_lookup_rate_limit
+  where client_key = v_ip;
+
+  if v_rate.window_start is not null and v_rate.window_start > now() - interval '60 seconds' then
+    if v_rate.attempts >= 10 then
+      raise exception 'Muitas tentativas em sequência. Aguarde 1 minuto e tente novamente.' using errcode = '42901';
+    end if;
+    update public.auth_lookup_rate_limit
+      set attempts = attempts + 1
+    where client_key = v_ip;
+  else
+    insert into public.auth_lookup_rate_limit (client_key, attempts, window_start)
+    values (v_ip, 1, now())
+    on conflict (client_key) do update set
+      attempts = 1,
+      window_start = now();
+  end if;
+
   if v_clean = '' then
     return jsonb_build_object('enrolled', false);
   end if;
 
   if position('@' in v_clean) > 0 then
-    select id, nome, email into v_aluno
+    select id, email into v_aluno
     from public.alunos
     where lower(trim(email)) = lower(v_clean)
       and ativo = true
     limit 1;
-  elsif length(v_digits) = 11 then
-    select id, nome, email into v_aluno
+  elsif public.is_valid_cpf(v_digits) then
+    select id, email into v_aluno
     from public.alunos
     where regexp_replace(cpf, '\D', '', 'g') = v_digits
       and ativo = true
@@ -266,10 +375,12 @@ begin
     return jsonb_build_object('enrolled', false);
   end if;
 
+  v_masked := regexp_replace(lower(trim(v_aluno.email)), '(^.{2})[^@]*(@.*$)', '\1***\2');
+
   return jsonb_build_object(
     'enrolled', true,
     'email', lower(trim(v_aluno.email)),
-    'nome', v_aluno.nome
+    'masked_email', v_masked
   );
 end;
 $$;
@@ -427,7 +538,11 @@ create policy "Comentarios Insert Auth" on public.comentarios_aulas for insert
   );
 drop policy if exists "Comentarios Modify Own Or Admin" on public.comentarios_aulas;
 create policy "Comentarios Modify Own Or Admin" on public.comentarios_aulas for update
-  using (public.is_admin() or author_id = public.my_aluno_id());
+  using (public.is_admin() or author_id = public.my_aluno_id())
+  with check (
+    public.is_admin()
+    or (public.is_enrolled_student() and author_role = 'aluno' and author_id = public.my_aluno_id())
+  );
 drop policy if exists "Comentarios Delete Own Or Admin" on public.comentarios_aulas;
 create policy "Comentarios Delete Own Or Admin" on public.comentarios_aulas for delete
   using (public.is_admin() or author_id = public.my_aluno_id());
@@ -609,7 +724,9 @@ create policy "Scoped Read black-arquivos" on storage.objects for select
 drop policy if exists "Scoped Insert black-arquivos" on storage.objects;
 create policy "Scoped Insert black-arquivos" on storage.objects for insert
   with check (
-    bucket_id = 'black-arquivos' and (
+    bucket_id = 'black-arquivos'
+    and lower(name) ~ '\.(pdf|png|jpe?g|webp)$'
+    and (
       public.is_admin()
       or (
         public.is_enrolled_student()
@@ -623,6 +740,18 @@ drop policy if exists "Scoped Update black-arquivos" on storage.objects;
 create policy "Scoped Update black-arquivos" on storage.objects for update
   using (
     bucket_id = 'black-arquivos' and (
+      public.is_admin()
+      or (
+        public.is_enrolled_student()
+        and public.my_aluno_id() is not null
+        and name like 'atestados/' || public.my_aluno_id() || '/%'
+      )
+    )
+  )
+  with check (
+    bucket_id = 'black-arquivos'
+    and lower(name) ~ '\.(pdf|png|jpe?g|webp)$'
+    and (
       public.is_admin()
       or (
         public.is_enrolled_student()

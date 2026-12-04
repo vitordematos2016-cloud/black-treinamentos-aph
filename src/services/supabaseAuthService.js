@@ -34,6 +34,34 @@ export function subscribeAuthProfile(callback) {
   };
 }
 
+function maskEmailAddress(email = '') {
+  const clean = String(email || '').trim().toLowerCase();
+  const atIdx = clean.indexOf('@');
+  if (atIdx <= 1) return clean;
+  const local = clean.slice(0, atIdx);
+  const domain = clean.slice(atIdx);
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}***${domain}`;
+}
+
+function sanitizeSupabaseError(rawMessage = '', fallback = 'Não foi possível concluir a operação no servidor.') {
+  const msg = String(rawMessage || '').toLowerCase();
+  if (!msg) return fallback;
+  if (msg.includes('rate limit') || msg.includes('too many requests') || msg.includes('muitas tentativas')) {
+    return 'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
+  }
+  if (msg.includes('network') || msg.includes('fetch')) {
+    return 'Falha de conexão com o servidor. Verifique sua internet e tente novamente.';
+  }
+  if (msg.includes('row-level security') || msg.includes('permission denied') || msg.includes('not authorized')) {
+    return 'Acesso não autorizado para esta operação.';
+  }
+  if (msg.includes('duplicate key') || msg.includes('unique constraint')) {
+    return 'Já existe um registro cadastrado com estes dados.';
+  }
+  return fallback;
+}
+
 function translateAuthError(rawMessage = '') {
   const msg = String(rawMessage || '').toLowerCase();
   if (msg.includes('invalid login credentials')) {
@@ -54,7 +82,7 @@ function translateAuthError(rawMessage = '') {
   if (msg.includes('network') || msg.includes('fetch')) {
     return 'Falha de conexão com o servidor. Verifique sua internet e tente novamente.';
   }
-  return rawMessage || 'Não foi possível concluir a autenticação.';
+  return 'Não foi possível concluir a autenticação. Tente novamente.';
 }
 
 export async function refreshAuthProfile() {
@@ -63,27 +91,17 @@ export async function refreshAuthProfile() {
     return null;
   }
   try {
-    const { data: sessionData } = await supabase.auth.getSession();
-    if (!sessionData?.session) {
+    const { data: userData, error: userError } = await supabase.auth.getUser();
+    if (userError || !userData?.user) {
       notifyProfileListeners(null);
       return null;
     }
 
     const { data, error } = await supabase.rpc('sync_my_profile');
     if (error || !data?.authenticated) {
-      const user = sessionData.session.user;
-      const fallback = {
-        authenticated: true,
-        user_id: user?.id || '',
-        email: (user?.email || '').toLowerCase(),
-        role: 'student',
-        aluno_id: null,
-        nome: user?.user_metadata?.nome || '',
-        enrolled: false,
-        needsSchemaUpgrade: Boolean(error),
-      };
-      notifyProfileListeners(fallback);
-      return fallback;
+      const schemaMissing = Boolean(error);
+      notifyProfileListeners(null);
+      return schemaMissing ? { authenticated: false, needsSchemaUpgrade: true } : null;
     }
 
     notifyProfileListeners(data);
@@ -190,24 +208,30 @@ export async function checkStudentEnrollmentRemote(identifier) {
       p_identifier: String(identifier || '').trim(),
     });
     if (error) {
-      return { enrolled: false, error: error.message };
+      return {
+        enrolled: false,
+        error: sanitizeSupabaseError(error.message, 'Não foi possível verificar a matrícula no momento.'),
+      };
     }
     return data || { enrolled: false };
-  } catch (err) {
-    return { enrolled: false, error: err?.message || 'Erro ao verificar matrícula' };
+  } catch {
+    return { enrolled: false, error: 'Erro de conexão ao verificar matrícula.' };
   }
 }
 
-export async function fetchMyStudentRow() {
+export async function fetchMyStudentRow(preferredEmail = '') {
   if (!isSupabaseReady() || !supabase) return null;
   try {
-    const { data, error } = await supabase
+    const cleanEmail = String(preferredEmail || '').trim().toLowerCase();
+    let query = supabase
       .from('alunos')
       .select(
         'id, nome, cpf, email, telefone, turma, status_financeiro, parcelas_pagas, parcelas_total, progresso_pct, frequencia_pct, modulos_concluidos, data_matricula, avatar_url, ativo'
-      )
-      .limit(1)
-      .maybeSingle();
+      );
+    if (cleanEmail) {
+      query = query.ilike('email', cleanEmail);
+    }
+    const { data, error } = await query.limit(1).maybeSingle();
     if (error || !data) return null;
     return {
       id: data.id,
@@ -258,6 +282,14 @@ export async function signInStudentWithSupabase({ identifier, password }) {
   });
 
   if (error) {
+    const msgLower = String(error.message || '').toLowerCase();
+    if (msgLower.includes('invalid login credentials')) {
+      return {
+        ok: false,
+        error:
+          'CPF/e-mail ou senha incorretos. Se você acabou de ser matriculado e ainda não criou sua senha, clique na aba "Primeiro Acesso" acima para ativar sua conta.',
+      };
+    }
     return { ok: false, error: translateAuthError(error.message) };
   }
 
@@ -272,7 +304,7 @@ export async function signInStudentWithSupabase({ identifier, password }) {
     };
   }
 
-  const studentRow = await fetchMyStudentRow();
+  const studentRow = await fetchMyStudentRow(loginEmail);
   return { ok: true, profile, studentRow };
 }
 
@@ -305,15 +337,16 @@ export async function signUpStudentWithSupabase({ identifier, password, nome = '
 
   if (data?.session) {
     const profile = await refreshAuthProfile();
-    const studentRow = await fetchMyStudentRow();
+    const studentRow = await fetchMyStudentRow(check.email);
     return { ok: true, needsEmailConfirmation: false, profile, studentRow };
   }
 
+  const masked = check.masked_email || maskEmailAddress(check.email);
   return {
     ok: true,
     needsEmailConfirmation: true,
-    email: check.email,
-    message: `Cadastro ativado para ${check.email}! Confirme o link enviado ao seu e-mail e volte para entrar.`,
+    email: masked,
+    message: `Cadastro ativado para ${masked}! Confirme o link enviado ao seu e-mail e volte para entrar.`,
   };
 }
 
@@ -322,10 +355,16 @@ export async function requestSupabasePasswordReset({ email, view = 'aluno' }) {
     return { ok: false, error: 'Supabase não está configurado.' };
   }
   const clean = String(email || '').trim();
-  let targetEmail = clean.includes('@') ? clean.toLowerCase() : '';
+  const typedEmail = clean.includes('@');
+  let targetEmail = typedEmail ? clean.toLowerCase() : '';
+  let maskedTarget = typedEmail ? targetEmail : '';
   if (!targetEmail && view === 'aluno') {
     const check = await checkStudentEnrollmentRemote(clean);
+    if (check?.error) {
+      return { ok: false, error: check.error };
+    }
     targetEmail = check?.email || '';
+    maskedTarget = check?.masked_email || maskEmailAddress(targetEmail);
   }
   if (!targetEmail) {
     return {
@@ -340,7 +379,7 @@ export async function requestSupabasePasswordReset({ email, view = 'aluno' }) {
   if (error) {
     return { ok: false, error: translateAuthError(error.message) };
   }
-  return { ok: true, email: targetEmail };
+  return { ok: true, email: maskedTarget || maskEmailAddress(targetEmail) };
 }
 
 export async function updateSupabasePassword(newPassword) {
@@ -399,7 +438,7 @@ export async function addAdminEmailRemote({ email, nome = 'Instrutor / Admin' })
     { onConflict: 'email' }
   );
   if (error) {
-    return { ok: false, error: error.message };
+    return { ok: false, error: sanitizeSupabaseError(error.message, 'Não foi possível salvar o e-mail de administrador.') };
   }
   return { ok: true };
 }
@@ -411,7 +450,7 @@ export async function removeAdminEmailRemote(email) {
   const cleanEmail = String(email || '').trim().toLowerCase();
   const { error } = await supabase.from('admin_emails').delete().eq('email', cleanEmail);
   if (error) {
-    return { ok: false, error: error.message };
+    return { ok: false, error: sanitizeSupabaseError(error.message, 'Não foi possível remover o administrador.') };
   }
   return { ok: true };
 }

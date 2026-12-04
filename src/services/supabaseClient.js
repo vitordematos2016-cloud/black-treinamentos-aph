@@ -14,6 +14,10 @@ export function isSupabaseReady() {
   );
 }
 
+export function isProductionConfigMissing() {
+  return Boolean(import.meta.env?.PROD && !isSupabaseReady());
+}
+
 export const supabase = isSupabaseReady()
   ? createClient(supabaseUrl, supabaseAnonKey, {
       auth: {

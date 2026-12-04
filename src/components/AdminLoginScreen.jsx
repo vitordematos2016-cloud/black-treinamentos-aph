@@ -30,6 +30,16 @@ export default function AdminLoginScreen({ onLoginSuccess, onBackToLanding }) {
   const [infoMsg, setInfoMsg] = useState('');
 
   useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const authErr = searchParams.get('error_description') || hashParams.get('error_description') || searchParams.get('error') || hashParams.get('error');
+    if (authErr) {
+      setErrorMsg('O link de confirmação ou recuperação expirou. Solicite um novo link abaixo.');
+      const cleanUrl = new URL(window.location.href);
+      ['error', 'error_code', 'error_description'].forEach((k) => cleanUrl.searchParams.delete(k));
+      cleanUrl.hash = '';
+      window.history.replaceState(window.history.state || {}, '', cleanUrl.toString());
+    }
     return subscribeSupabaseAuthChanges(({ event }) => {
       if (event === 'PASSWORD_RECOVERY') {
         setAuthMode('recovery');

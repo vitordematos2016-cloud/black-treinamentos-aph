@@ -41,6 +41,16 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
   const [infoMsg, setInfoMsg] = useState('');
 
   useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const authErr = searchParams.get('error_description') || hashParams.get('error_description') || searchParams.get('error') || hashParams.get('error');
+    if (authErr) {
+      setErrorMsg('O link de acesso/confirmação expirou ou já foi utilizado. Solicite um novo link ou faça login.');
+      const cleanUrl = new URL(window.location.href);
+      ['error', 'error_code', 'error_description'].forEach((k) => cleanUrl.searchParams.delete(k));
+      cleanUrl.hash = '';
+      window.history.replaceState(window.history.state || {}, '', cleanUrl.toString());
+    }
     return subscribeSupabaseAuthChanges(({ event }) => {
       if (event === 'PASSWORD_RECOVERY') {
         setAuthMode('recovery');
@@ -257,6 +267,24 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
                   Primeiro Acesso
                 </button>
               </div>
+            )}
+
+            {authMode === 'login' && (
+              <p className="text-[11px] text-white/60 text-center -mt-2 leading-relaxed">
+                Acabou de ser matriculado pelo professor? Clique em{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode('primeiro_acesso');
+                    setErrorMsg('');
+                    setInfoMsg('');
+                  }}
+                  className="text-[#FF6B74] hover:text-white font-bold underline"
+                >
+                  Primeiro Acesso
+                </button>{' '}
+                acima para criar sua senha.
+              </p>
             )}
 
             {/* Formulário de Login / Primeiro Acesso / Redefinição */}

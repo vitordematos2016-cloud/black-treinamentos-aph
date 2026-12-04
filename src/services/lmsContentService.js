@@ -55,8 +55,16 @@ const STORAGE_KEYS = {
   LESSON_COMMENTS: 'black_aph_lesson_comments_v1',
   CHAT_NOTIFICATIONS: 'black_aph_chat_notifications_v1',
   READ_CHAT_NOTIFS: 'black_aph_read_chat_notifs_v1',
-  STUDENT_PASSWORDS: 'black_aph_student_passwords_v1',
 };
+
+function sanitizeLocalSyncMap() {
+  try {
+    localStorage.removeItem('black_aph_student_passwords_v1');
+  } catch {
+    // ignora
+  }
+}
+sanitizeLocalSyncMap();
 
 function safeRead(key, fallback) {
   try {
@@ -118,7 +126,7 @@ function ensureCleanBaselineReset() {
       STORAGE_KEYS.LESSON_RATINGS,
       STORAGE_KEYS.LESSON_COMMENTS,
       STORAGE_KEYS.CHAT_NOTIFICATIONS,
-      STORAGE_KEYS.STUDENT_PASSWORDS,
+      'black_aph_student_passwords_v1',
     ];
     exactKeysToClear.forEach((k) => {
       localStorage.removeItem(k);
@@ -810,34 +818,14 @@ export function validateStrongPassword(password = '') {
   };
 }
 
-export function getCustomStudentPassword(studentId = 'demo-student-001') {
-  const map = safeRead(STORAGE_KEYS.STUDENT_PASSWORDS, {});
-  return typeof map?.[studentId] === 'string' ? map[studentId] : '';
-}
-
-export function hasCustomStudentPassword(studentId = 'demo-student-001') {
-  return getCustomStudentPassword(studentId).length >= 6;
-}
-
-export function saveCustomStudentPassword(studentId = 'demo-student-001', newPassword = '') {
-  const cleaned = String(newPassword || '').trim();
-  const check = validateStrongPassword(cleaned);
-  if (!check.valid) return false;
-  const map = safeRead(STORAGE_KEYS.STUDENT_PASSWORDS, {});
-  safeWrite(STORAGE_KEYS.STUDENT_PASSWORDS, {
-    ...(map && typeof map === 'object' ? map : {}),
-    [studentId]: cleaned,
-  });
-  return true;
+export function hasCustomStudentPassword() {
+  return false;
 }
 
 export async function changeStudentPassword({
-  studentId = 'demo-student-001',
-  currentPassword = '',
   newPassword = '',
 }) {
   const next = String(newPassword || '').trim();
-  const curr = String(currentPassword || '').trim();
   const strength = validateStrongPassword(next);
   if (!strength.valid) {
     return { ok: false, error: strength.error };
@@ -850,21 +838,10 @@ export async function changeStudentPassword({
     return { ok: true };
   }
 
-  const saved = getCustomStudentPassword(studentId);
-  if (saved) {
-    if (!curr) {
-      return { ok: false, error: 'Informe sua senha atual para confirmar a alteração.' };
-    }
-    if (curr !== saved) {
-      return { ok: false, error: 'A senha atual informada está incorreta.' };
-    }
-  }
-  if (saved && next === saved) {
-    return { ok: false, error: 'A nova senha precisa ser diferente da senha atual.' };
-  }
-
-  saveCustomStudentPassword(studentId, next);
-  return { ok: true };
+  return {
+    ok: false,
+    error: 'No modo demonstrativo offline a troca de senha está desativada. Entre com sua matrícula oficial.',
+  };
 }
 
 export async function registerStudentFirstAccess({
@@ -918,7 +895,6 @@ export async function registerStudentFirstAccess({
     rememberMe,
   });
   if (!res.ok) return res;
-  saveCustomStudentPassword(res.session.id, cleanedPassword);
   const updatedSession = {
     ...res.session,
     nome: (fullName || res.session.nome).toUpperCase(),
@@ -984,14 +960,6 @@ export async function authenticateStudent({
   const students = loadAdminStudents();
   const demoStudent = students.find((s) => s.id === 'demo-student-001');
   const studentId = 'demo-student-001';
-
-  const savedPassword = getCustomStudentPassword(studentId);
-  if (!skipPasswordCheck && savedPassword && cleanedPassword !== savedPassword) {
-    return {
-      ok: false,
-      error: 'Senha incorreta. Tente novamente ou clique em "Esqueci minha senha".',
-    };
-  }
 
   const session = {
     id: studentId,
