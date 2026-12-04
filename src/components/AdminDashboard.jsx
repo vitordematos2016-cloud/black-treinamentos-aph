@@ -102,6 +102,10 @@ import {
   saveCustomStudentPassword,
   validateStrongPassword,
   formatCpfInput,
+  validateCpf,
+  isValidCpf,
+  normalizeCpfDigits,
+  getCpfFieldFeedback,
   formatPhoneInput,
   loadOnlineAttendanceMap,
   ONLINE_PRESENCE_THRESHOLD_PCT,
@@ -132,6 +136,52 @@ import {
   addAdminEmailRemote,
   removeAdminEmailRemote,
 } from '../services/supabaseAuthService';
+
+const CPF_INPUT_BORDER_CLASSES = {
+  empty: 'border-white/15 focus:border-[#ED101C]',
+  typing: 'border-amber-400/50 focus:border-amber-400',
+  valid: 'border-emerald-500/70 focus:border-emerald-400',
+  invalid: 'border-[#ED101C] focus:border-[#ED101C]',
+  duplicate: 'border-amber-500 focus:border-amber-400',
+};
+
+function getCpfInputBorderClass(status) {
+  return CPF_INPUT_BORDER_CLASSES[status] || CPF_INPUT_BORDER_CLASSES.empty;
+}
+
+function CpfFeedbackHint({ feedback }) {
+  if (!feedback) return null;
+  if (feedback.status === 'valid') {
+    return (
+      <span className="text-[10.5px] text-emerald-400 font-semibold flex items-center gap-1 mt-1">
+        <CheckCircle2 className="w-3 h-3 shrink-0" />
+        <span>{feedback.message}</span>
+      </span>
+    );
+  }
+  if (feedback.status === 'invalid') {
+    return (
+      <span className="text-[10.5px] text-[#FF6B74] font-semibold flex items-center gap-1 mt-1">
+        <XCircle className="w-3 h-3 shrink-0" />
+        <span>{feedback.message}</span>
+      </span>
+    );
+  }
+  if (feedback.status === 'duplicate') {
+    return (
+      <span className="text-[10.5px] text-amber-300 font-semibold flex items-center gap-1 mt-1">
+        <AlertCircle className="w-3 h-3 shrink-0" />
+        <span>{feedback.message}</span>
+      </span>
+    );
+  }
+  if (feedback.status === 'typing') {
+    return (
+      <span className="text-[10.5px] text-amber-300/85 block mt-1">{feedback.message}</span>
+    );
+  }
+  return <span className="text-[10.5px] text-white/45 block mt-1">{feedback.message}</span>;
+}
 
 const SPARKLINE_MATRICULAS = [
   { label: 'Nov', valor: 14 },
@@ -593,11 +643,21 @@ export default function AdminDashboard({ onNavigateProject }) {
   ========================================================================== */
   const handleAddStudent = async (e) => {
     e.preventDefault();
-    const formattedCpf = formatCpfInput(newStudent.cpf);
-    if (!newStudent.nome.trim() || formattedCpf.replace(/\D/g, '').length !== 11) {
-      showToast('Preencha o nome completo e os 11 dígitos do CPF (000.000.000-00).', 'info');
+    if (!newStudent.nome.trim()) {
+      showToast('Preencha o nome completo do aluno (vai no Diploma).', 'info');
       return;
     }
+    const cpfCheck = validateCpf(newStudent.cpf);
+    if (!cpfCheck.valid) {
+      showToast(cpfCheck.message, 'info');
+      return;
+    }
+    const duplicate = students.find((s) => normalizeCpfDigits(s.cpf) === cpfCheck.digits);
+    if (duplicate) {
+      showToast(`CPF já cadastrado para ${duplicate.nome}. Não é possível duplicar matrícula.`, 'info');
+      return;
+    }
+    const formattedCpf = cpfCheck.formatted;
     const cleanPhone = newStudent.telefone.trim()
       ? formatPhoneInput(newStudent.telefone)
       : '(45) 99999-0000';
@@ -639,11 +699,23 @@ export default function AdminDashboard({ onNavigateProject }) {
     e.preventDefault();
     if (!editingStudent) return;
     const cleanName = editingStudent.nome.trim().toUpperCase();
-    const cleanCpf = formatCpfInput(editingStudent.cpf);
-    if (!cleanName || cleanCpf.replace(/\D/g, '').length !== 11) {
-      showToast('Informe o nome completo e um CPF válido com 11 dígitos (000.000.000-00).', 'info');
+    if (!cleanName) {
+      showToast('Informe o nome completo do aluno.', 'info');
       return;
     }
+    const cpfCheck = validateCpf(editingStudent.cpf);
+    if (!cpfCheck.valid) {
+      showToast(cpfCheck.message, 'info');
+      return;
+    }
+    const duplicate = students.find(
+      (s) => s.id !== editingStudent.id && normalizeCpfDigits(s.cpf) === cpfCheck.digits
+    );
+    if (duplicate) {
+      showToast(`Este CPF já pertence a ${duplicate.nome}. Confira os números.`, 'info');
+      return;
+    }
+    const cleanCpf = cpfCheck.formatted;
 
     const cleanPhone = editingStudent.telefone.trim()
       ? formatPhoneInput(editingStudent.telefone)
@@ -1678,7 +1750,17 @@ export default function AdminDashboard({ onNavigateProject }) {
   // AUTORIZAÇÃO DE CERTIFICADO PELO CLEVE (Conferência de Nome/CPF anti-pegadinha!)
   const handleApproveCertRequest = (req, customName, customCpf) => {
     const finalName = (customName || req.studentName).trim().toUpperCase();
-    const finalCpf = (customCpf || req.studentCpf).trim();
+    const cpfCheck = validateCpf(customCpf || req.studentCpf);
+    if (!cpfCheck.valid) {
+      showToast(`Não é possível autorizar o diploma: ${cpfCheck.message}`, 'info');
+      setEditingCertReq({
+        id: req.id,
+        nome: finalName,
+        cpf: formatCpfInput(customCpf || req.studentCpf),
+      });
+      return;
+    }
+    const finalCpf = cpfCheck.formatted;
 
     const next = certRequests.map((r) =>
       r.id === req.id
@@ -2989,18 +3071,30 @@ export default function AdminDashboard({ onNavigateProject }) {
                       <label className="block text-[11px] font-bold text-white/70 mb-1">
                         CPF Oficial *
                       </label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={14}
-                        required
-                        placeholder="000.000.000-00"
-                        value={newStudent.cpf}
-                        onChange={(e) =>
-                          setNewStudent({ ...newStudent, cpf: formatCpfInput(e.target.value) })
-                        }
-                        className="w-full bg-[#090B10] border border-white/15 rounded-xl px-3.5 py-2.5 text-sm text-white font-mono focus:border-[#ED101C] focus:outline-none"
-                      />
+                      {(() => {
+                        const cpfFeedback = getCpfFieldFeedback(newStudent.cpf, {
+                          studentsList: students,
+                        });
+                        return (
+                          <>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              maxLength={14}
+                              required
+                              placeholder="000.000.000-00"
+                              value={newStudent.cpf}
+                              onChange={(e) =>
+                                setNewStudent({ ...newStudent, cpf: formatCpfInput(e.target.value) })
+                              }
+                              className={`w-full bg-[#090B10] border rounded-xl px-3.5 py-2.5 text-sm text-white font-mono focus:outline-none ${getCpfInputBorderClass(
+                                cpfFeedback.status
+                              )}`}
+                            />
+                            <CpfFeedbackHint feedback={cpfFeedback} />
+                          </>
+                        );
+                      })()}
                     </div>
                     <div>
                       <label className="block text-[11px] font-bold text-white/70 mb-1">
@@ -3152,7 +3246,11 @@ export default function AdminDashboard({ onNavigateProject }) {
                                     )}
                                   </div>
                                   <span className="text-[10.5px] font-mono text-white/50 block truncate">
-                                    {s.cpf} •{' '}
+                                    {s.cpf}{' '}
+                                    {!isValidCpf(s.cpf) && (
+                                      <span className="text-[#FF6B74] font-bold">• CPF inválido</span>
+                                    )}{' '}
+                                    •{' '}
                                     <span className={studentPresence.online ? 'text-emerald-300 font-semibold' : 'text-white/45'}>
                                       {studentPresence.shortLabel}
                                     </span>
@@ -3270,6 +3368,14 @@ export default function AdminDashboard({ onNavigateProject }) {
                                 </div>
                                 <div className="flex items-center gap-2 text-[11px] text-white/55 mt-0.5 truncate">
                                   <span className="font-mono text-white/70 shrink-0">{s.cpf}</span>
+                                  {!isValidCpf(s.cpf) && (
+                                    <span
+                                      className="px-1.5 py-0.5 rounded bg-[#ED101C]/20 border border-[#ED101C]/45 text-[#FF8C93] text-[9.5px] font-bold shrink-0"
+                                      title="CPF com dígito verificador inválido. Corrija pelo Prontuário antes do Diploma."
+                                    >
+                                      CPF inválido
+                                    </span>
+                                  )}
                                   <span className="text-white/25">•</span>
                                   <span
                                     className={`inline-flex items-center gap-1 truncate ${
@@ -7277,20 +7383,30 @@ export default function AdminDashboard({ onNavigateProject }) {
                                     <label className="block text-[11px] font-bold text-white/70 mb-1">
                                       CPF
                                     </label>
-                                    <input
-                                      type="text"
-                                      inputMode="numeric"
-                                      maxLength={14}
-                                      placeholder="000.000.000-00"
-                                      value={editingCertReq.cpf}
-                                      onChange={(e) =>
-                                        setEditingCertReq({
-                                          ...editingCertReq,
-                                          cpf: formatCpfInput(e.target.value),
-                                        })
-                                      }
-                                      className="w-full bg-[#11131C] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2 text-xs sm:text-sm text-white font-mono focus:outline-none"
-                                    />
+                                    {(() => {
+                                      const cpfFeedback = getCpfFieldFeedback(editingCertReq.cpf);
+                                      return (
+                                        <>
+                                          <input
+                                            type="text"
+                                            inputMode="numeric"
+                                            maxLength={14}
+                                            placeholder="000.000.000-00"
+                                            value={editingCertReq.cpf}
+                                            onChange={(e) =>
+                                              setEditingCertReq({
+                                                ...editingCertReq,
+                                                cpf: formatCpfInput(e.target.value),
+                                              })
+                                            }
+                                            className={`w-full bg-[#11131C] border rounded-xl px-3 py-2 text-xs sm:text-sm text-white font-mono focus:outline-none ${getCpfInputBorderClass(
+                                              cpfFeedback.status
+                                            )}`}
+                                          />
+                                          <CpfFeedbackHint feedback={cpfFeedback} />
+                                        </>
+                                      );
+                                    })()}
                                   </div>
                                   <div className="sm:col-span-4 flex gap-2">
                                     <button
@@ -7371,17 +7487,30 @@ export default function AdminDashboard({ onNavigateProject }) {
                         <label className="block text-[11px] font-bold uppercase text-white/65 mb-1">
                           CPF
                         </label>
-                        <input
-                          type="text"
-                          inputMode="numeric"
-                          maxLength={14}
-                          placeholder="000.000.000-00"
-                          value={certEditor.studentCpf}
-                          onChange={(e) =>
-                            setCertEditor({ ...certEditor, studentCpf: formatCpfInput(e.target.value) })
-                          }
-                          className="w-full bg-[#141722] border border-white/15 focus:border-[#ED101C] rounded-xl px-3 py-2.5 text-xs sm:text-sm text-white font-mono focus:outline-none"
-                        />
+                        {(() => {
+                          const cpfFeedback = getCpfFieldFeedback(certEditor.studentCpf);
+                          return (
+                            <>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                maxLength={14}
+                                placeholder="000.000.000-00"
+                                value={certEditor.studentCpf}
+                                onChange={(e) =>
+                                  setCertEditor({
+                                    ...certEditor,
+                                    studentCpf: formatCpfInput(e.target.value),
+                                  })
+                                }
+                                className={`w-full bg-[#141722] border rounded-xl px-3 py-2.5 text-xs sm:text-sm text-white font-mono focus:outline-none ${getCpfInputBorderClass(
+                                  cpfFeedback.status
+                                )}`}
+                              />
+                              <CpfFeedbackHint feedback={cpfFeedback} />
+                            </>
+                          );
+                        })()}
                       </div>
                       <div>
                         <label className="block text-[11px] font-bold uppercase text-white/65 mb-1">
@@ -7776,8 +7905,14 @@ export default function AdminDashboard({ onNavigateProject }) {
                       <h3 className="font-display font-extrabold text-base sm:text-xl text-white mt-1 truncate">
                         {currentDossier.nome}
                       </h3>
-                      <span className="text-[11px] sm:text-xs text-white/55 font-mono block truncate">
-                        CPF {currentDossier.cpf} • {currentDossier.turma || 'Turma 13/02/2027'}
+                      <span className="text-[11px] sm:text-xs text-white/55 font-mono flex flex-wrap items-center gap-1.5">
+                        <span>CPF {currentDossier.cpf}</span>
+                        {!isValidCpf(currentDossier.cpf) && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#ED101C]/20 border border-[#ED101C]/45 text-[#FF8C93] text-[10px] font-bold">
+                            CPF inválido — corrija em Editar Dados
+                          </span>
+                        )}
+                        <span>• {currentDossier.turma || 'Turma 13/02/2027'}</span>
                       </span>
                     </div>
                   </div>
@@ -8106,21 +8241,31 @@ export default function AdminDashboard({ onNavigateProject }) {
               </div>
               <div>
                 <label className="block text-xs font-bold text-white/75 mb-1">CPF</label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={14}
-                  placeholder="000.000.000-00"
-                  required
-                  value={editingStudent.cpf}
-                  onChange={(e) =>
-                    setEditingStudent({ ...editingStudent, cpf: formatCpfInput(e.target.value) })
-                  }
-                  className="w-full bg-[#0A0B0F] border border-white/15 focus:border-[#ED101C] rounded-xl px-3.5 py-2.5 text-sm text-white font-mono focus:outline-none"
-                />
-                <span className="text-[10.5px] text-white/45 block mt-1">
-                  Formato automático: 000.000.000-00 (11 dígitos)
-                </span>
+                {(() => {
+                  const cpfFeedback = getCpfFieldFeedback(editingStudent.cpf, {
+                    studentsList: students,
+                    ignoreStudentId: editingStudent.id,
+                  });
+                  return (
+                    <>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={14}
+                        placeholder="000.000.000-00"
+                        required
+                        value={editingStudent.cpf}
+                        onChange={(e) =>
+                          setEditingStudent({ ...editingStudent, cpf: formatCpfInput(e.target.value) })
+                        }
+                        className={`w-full bg-[#0A0B0F] border rounded-xl px-3.5 py-2.5 text-sm text-white font-mono focus:outline-none ${getCpfInputBorderClass(
+                          cpfFeedback.status
+                        )}`}
+                      />
+                      <CpfFeedbackHint feedback={cpfFeedback} />
+                    </>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block text-xs font-bold text-white/75 mb-1">WhatsApp</label>

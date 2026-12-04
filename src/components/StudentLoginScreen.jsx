@@ -19,6 +19,7 @@ import {
   loginAsDemoStudent,
   validateStrongPassword,
   formatCpfInput,
+  validateCpf,
   isSupabaseConfigured,
 } from '../services/lmsContentService';
 import {
@@ -304,6 +305,22 @@ export default function StudentLoginScreen({ onLoginSuccess, onBackToLanding }) 
                       className="w-full bg-[#06070A] border border-white/15 focus:border-[#ED101C] rounded-xl pl-10 pr-4 py-3 text-sm text-white placeholder:text-white/35 focus:outline-none transition-colors"
                     />
                   </div>
+                  {/^[\d.\-]+$/.test(identifier.trim()) &&
+                    identifier.replace(/\D/g, '').length === 11 &&
+                    (() => {
+                      const cpfCheck = validateCpf(identifier);
+                      return (
+                        <span
+                          className={`block text-[11px] mt-1 font-semibold ${
+                            cpfCheck.valid ? 'text-emerald-400' : 'text-amber-300'
+                          }`}
+                        >
+                          {cpfCheck.valid
+                            ? '✓ CPF válido'
+                            : '⚠ Os dígitos verificadores deste CPF parecem incorretos — confira os números.'}
+                        </span>
+                      );
+                    })()}
                 </div>
               )}
 

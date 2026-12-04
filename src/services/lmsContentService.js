@@ -768,12 +768,123 @@ export function saveAdminProfile(profile) {
 /* ============================================================================
    8. AUTENTICAÇÃO DO ALUNO (PRONTA PARA PLUGAR NO SUPABASE AUTH)
 ============================================================================ */
+export function normalizeCpfDigits(rawValue = '') {
+  return String(rawValue || '').replace(/\D/g, '').slice(0, 11);
+}
+
 export function formatCpfInput(rawValue = '') {
-  const digits = String(rawValue || '').replace(/\D/g, '').slice(0, 11);
+  const digits = normalizeCpfDigits(rawValue);
   if (digits.length <= 3) return digits;
   if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
   if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
   return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9, 11)}`;
+}
+
+/**
+ * Valida CPF brasileiro pelo algoritmo oficial (Módulo 11 — 2 dígitos verificadores)
+ * e bloqueia sequências repetidas (000.000.000-00, 555.555.555-55, etc.).
+ */
+export function validateCpf(rawValue = '') {
+  const digits = normalizeCpfDigits(rawValue);
+  if (digits.length !== 11) {
+    return {
+      valid: false,
+      reason: 'incomplete',
+      digits,
+      formatted: formatCpfInput(digits),
+      message: 'Informe os 11 dígitos do CPF (000.000.000-00).',
+    };
+  }
+
+  if (/^(\d)\1{10}$/.test(digits)) {
+    return {
+      valid: false,
+      reason: 'repeated',
+      digits,
+      formatted: formatCpfInput(digits),
+      message: 'CPF inválido: não é permitido usar todos os dígitos iguais.',
+    };
+  }
+
+  const calcDigit = (len) => {
+    let sum = 0;
+    for (let i = 0; i < len; i += 1) {
+      sum += Number(digits[i]) * (len + 1 - i);
+    }
+    const remainder = (sum * 10) % 11;
+    return remainder === 10 ? 0 : remainder;
+  };
+
+  const firstCheck = calcDigit(9);
+  const secondCheck = calcDigit(10);
+
+  if (firstCheck !== Number(digits[9]) || secondCheck !== Number(digits[10])) {
+    return {
+      valid: false,
+      reason: 'checksum',
+      digits,
+      formatted: formatCpfInput(digits),
+      message: 'CPF inválido: os dígitos verificadores não conferem.',
+    };
+  }
+
+  return {
+    valid: true,
+    reason: 'ok',
+    digits,
+    formatted: formatCpfInput(digits),
+    message: 'CPF válido (dígitos verificadores OK) ✓',
+  };
+}
+
+export function isValidCpf(rawValue = '') {
+  return validateCpf(rawValue).valid;
+}
+
+/**
+ * Gera feedback determinístico para campos de CPF (vazio, digitando, inválido, duplicado ou válido).
+ */
+export function getCpfFieldFeedback(rawValue = '', { studentsList = null, ignoreStudentId = null } = {}) {
+  const digits = normalizeCpfDigits(rawValue);
+  if (!digits.length) {
+    return {
+      status: 'empty',
+      message: 'Formato automático: 000.000.000-00 (validação oficial de CPF)',
+    };
+  }
+  if (digits.length < 11) {
+    const remaining = 11 - digits.length;
+    return {
+      status: 'typing',
+      message: `Digite os ${remaining} dígito${remaining > 1 ? 's' : ''} restante${remaining > 1 ? 's' : ''} do CPF`,
+    };
+  }
+
+  const check = validateCpf(digits);
+  if (!check.valid) {
+    return {
+      status: 'invalid',
+      message: check.message,
+    };
+  }
+
+  if (Array.isArray(studentsList)) {
+    const duplicate = studentsList.find(
+      (s) => s?.id !== ignoreStudentId && normalizeCpfDigits(s?.cpf) === digits
+    );
+    if (duplicate) {
+      return {
+        status: 'duplicate',
+        duplicateStudentName: duplicate.nome || 'outro aluno',
+        message: `CPF já cadastrado para ${duplicate.nome || 'outro aluno'}.`,
+      };
+    }
+  }
+
+  return {
+    status: 'valid',
+    message: check.message,
+  };
 }
 
 export function formatPhoneInput(rawValue = '') {
